@@ -14,6 +14,13 @@ Scope is bounded to what a Python training pipeline can prove. Distributed swarm
 - [x] **Phase 4: Benchmark Evaluation** — Established benchmark suite scoring as quality gate with manual feedback loop to distillation (completed 2026-08-17)
 - [ ] **Phase 5: PTDS v4 Unsloth Integration** — Unsloth training backend (parallel to MLX), Teacher→Parent→Specialist 3-tier distillation, SGFP4 hybrid quantization, role-based specialist taxonomy
 
+## POC-D1 | Four compact SGFP4 specialists
+
+**Planned** for Shuki Zanyovka, pending GitHub access. Allow two hands-on days. Use the existing MLX pipeline from Phases 2–4 independently of Phase 5. Follow the [six-task plan and acceptance checklist](milestones/POC-D1-PLAN.md).
+
+- [ ] Day 1 (D1-01 through D1-03) · Freeze teacher, student, data and budget. Distill, export and independently reload technical QA.
+- [ ] Day 2 (D1-04 through D1-06) · Repeat for code, encyclopedic and patents. Compare all four against baseline, verify SGFP4 quality gates and hand off reproducible artifacts.
+
 ## Phase Details
 
 ### Phase 1: Pipeline Hardening
