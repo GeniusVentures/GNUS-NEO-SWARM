@@ -21,6 +21,13 @@ Scope is bounded to what a Python training pipeline can prove. Distributed swarm
 - [ ] Day 1 (D1-01 through D1-03) · Verify both teachers, cache approved examples, pin the compact student and budget, and test backend selection. Distill, export and independently reload technical QA.
 - [ ] Day 2 (D1-04 through D1-06) · Repeat for code, encyclopedic and patents. Compare all four against baseline, verify SGFP4 quality gates and demonstrate replay without teacher calls.
 
+## POC-D2 | Curiosity-Driven Active Distillation
+
+**Planned** for Shuki Zanyovka after POC-D1 acceptance. Allow two hands-on days for one technical QA experiment. Follow the [four-task plan](milestones/POC-D2-PLAN.md), [architecture §9](Architecture.md#9-curiosity-driven-active-distillation) and [GitHub milestone](https://github.com/GeniusVentures/GNUS-NEO-SWARM/milestone/2).
+
+- [ ] Freeze the D1 parent and evaluation sets, then rank student-generated questions against a seeded uniform control (#122, #123).
+- [ ] Train and reload both SGFP4 candidates under matched budgets. Report learning gain, retention, cost and offline replay without changing D1 (#124, #125).
+
 ## Phase Details
 
 ### Phase 1: Pipeline Hardening
