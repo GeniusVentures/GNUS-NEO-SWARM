@@ -12,11 +12,11 @@ Scope is bounded to what a Python training pipeline can prove. Distributed swarm
 - [x] **Phase 2: Training & Distillation Quality** — KD convergence with temperature sweeping, valid LoRA adapters, evaluation metrics, rules-based specialist routing (completed 2026-06-21)
 - [x] **Phase 3: FP4 Quantization & Artifact Integrity** — SGFP4 v2 adaptive macroblock quantization (4×4 to 64×64), Laplacian error analysis, quadtree layout, dual-mode + Log mode, provenance manifests (completed 2026-08-17)
 - [x] **Phase 4: Benchmark Evaluation** — Established benchmark suite scoring as quality gate with manual feedback loop to distillation (completed 2026-08-17)
-- [ ] **Phase 5: PTDS v4 Unsloth Integration** — Unsloth training backend (parallel to MLX), Teacher→Parent→Specialist 3-tier distillation, SGFP4 hybrid quantization, role-based specialist taxonomy
+- [ ] **Phase 5: PTDS v4 Specialist Distillation** — Teacher→Parent→Specialist 3-tier distillation, SGFP4 hybrid quantization, role-based specialist taxonomy
 
 ## POC-D1 | Four compact SGFP4 specialists
 
-**Planned** for Shuki Zanyovka, pending GitHub access. Allow two hands-on days. Use GLM-5.4 and DeepSeek V4 Pro as remote teachers. Select the student trainer through Python configuration (`training.backend`). Prove one real backend using Phases 2–4. Full Unsloth integration remains in Phase 5. Follow the [six-task plan and acceptance checklist](milestones/POC-D1-PLAN.md).
+**Planned** for Shuki Zanyovka, pending GitHub access. Allow two hands-on days. Use GLM-5.4 and DeepSeek V4 Pro as remote teachers. Select the student trainer through Python configuration (`training.backend`). Prove one real backend using Phases 2–4. Follow the [six-task plan and acceptance checklist](milestones/POC-D1-PLAN.md).
 
 - [ ] Day 1 (D1-01 through D1-03) · Verify both teachers, cache approved examples, pin the compact student and budget, and test backend selection. Distill, export and independently reload technical QA.
 - [ ] Day 2 (D1-04 through D1-06) · Repeat for code, encyclopedic and patents. Compare all four against baseline, verify SGFP4 quality gates and demonstrate replay without teacher calls.
@@ -117,14 +117,14 @@ Plans:
 - [x] 04-03-PLAN.md
 - [x] 04-04-PLAN.md
 
-### Phase 5: PTDS v4 Unsloth Integration
+### Phase 5: PTDS v4 Specialist Distillation
 
-**Goal**: Add Unsloth as a parallel training backend following the Phase 1 multi-backend pattern, implement Teacher→Parent→Specialist 3-tier distillation per PTDS v4 §3, support SGFP4 hybrid quantization, and introduce role-based specialist taxonomy.
+**Goal**: Implement Teacher→Parent→Specialist 3-tier distillation per PTDS v4 §3, support SGFP4 hybrid quantization, and introduce role-based specialist taxonomy.
 **Depends on**: Phase 4 (needs benchmark-validated specialists from MLX pipeline to compare against)
 **Requirements**: TBD (to be defined in discuss-phase)
 **Success Criteria** (what must be TRUE):
 
-  1. Unsloth `FastLanguageModel` with LoRA runs as a config-selectable training backend alongside MLX.
+  1. The configured trainer produces a reproducible LoRA checkpoint that can resume training on the same backend.
   2. 3-tier distillation pipeline: Teacher → Parent (7-13B) → Specialist (0.2-3B) with KL divergence loss.
   3. SGFP4 hybrid quantization (FP4/Ternary + Log mode) produces compliant export artifacts.
   4. Role-based specialists (Planner, Solver, Verifier, Arbiter, Refiner) replace or complement domain specialists.
@@ -143,7 +143,7 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5
 | 2. Training & Distillation Quality | 5/5 | Shipped | PR #76 |
 | 3. FP4 Quantization & Artifact Integrity | 3/3 | Complete   | 2026-08-17 |
 | 4. Benchmark Evaluation | 4/4 | Complete   | 2026-08-17 |
-| 5. PTDS v4 Unsloth Integration | 0/? | Not started | - |
+| 5. PTDS v4 Specialist Distillation | 0/? | Not started | - |
 
 ## Scope Boundaries
 
