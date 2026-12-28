@@ -164,3 +164,46 @@ Use §6 conformal set size only for bounded decisions with a matching calibratio
 Compare ranked selection plus exploration with a seeded uniform draw from the same pool. This isolates **selection** among student proposals. A separate study would be needed to measure the effect of generating the questions themselves. Run one round and stop at the budget limit, exhausted eligible pool or failed integrity check. Record overlapping selections and reuse identical cached responses. Account for logical teacher cost per arm separately from actual shared spend.
 
 Preserve the accepted parent, replay manifest, acquisition records and both candidate branches under §7. Treat verified learning gain and retained skills as evidence for future EGGROLL fitness. Do not reward uncertainty or the number of questions generated. No automatic promotion, live device training or collection of private workload traces belongs in D2.
+
+## 10. Embedding-guided knowledge acquisition and distillation
+
+[POC-D3](milestones/POC-D3-PLAN.md) tests whether a student learns more when its questions cover different gaps. Run the selection process offline after D2. Keep the student, trainer and SGFP4 export path fixed. The experiment changes which questions receive teacher answers.
+
+### Reuse approved embeddings
+
+1. Join each eligible question to its source text, stable ID, source family, permission scope and verified discovery outcome. Exclude calibration, audit and retention families before building the selection index. A vector inherits its source's restrictions. Never send private vectors or source records to a remote teacher.
+2. Look up the content hash together with encoder revision, input template, preprocessing, pooling, dimensions and normalization. Reject incompatible spaces even if dimensions match. Recompute authorized misses with the pinned encoder. Log hits, misses, discarded records, elapsed time and storage. If the encoder or rights cannot be verified, exclude the record.
+3. Keep the existing MinHash pass for textual duplicates. Use cosine similarity on normalized vectors to flag paraphrases and find coverage gaps. Inspect close pairs that change a condition, quantity or negation. For example, “connection refused” and “connection timed out” can occupy nearby positions while requiring distinct answers. Keep both when the verified criteria differ.
+4. Freeze the eligible pool, discovery-only reference index, thresholds and workload weights before selection. Use a local batched or memory-mapped index. MCP may expose an approved source for ingestion. Keep network calls outside the training loop and measure ingestion separately.
+
+### From discovery errors to a TURF batch
+
+Use verified discovery failures to define gap IDs and a checkable rubric per gap. Embeddings propose matches. Require the rubric or an independent reviewer to confirm each link. Use conformal uncertainty only under §6. A similarity score alone establishes neither correctness nor a knowledge gap.
+
+Run three selectors on the same pool. Seed four common random exploration questions, remove them from the remaining pool and choose twelve more per arm. Each arm uses the same eligibility rules, cost and token caps and source-family limits.
+
+| Arm | Remaining twelve questions | Comparison |
+| --- | --- | --- |
+| A | Rank with the frozen §9 curiosity rule and its original novelty signal. | Reproduce the D2 policy on fresh cases. |
+| B | Replace only novelty with one minus the maximum cosine similarity to the frozen training references, clipped to [0, 1]. Use 1 for an empty reference set. | B versus A measures embedding-guided novelty. |
+| C | Optimize unduplicated gap coverage across the batch. Use B scores for the final quality tie-break. | C versus B measures the added effect of coverage selection. |
+
+**TURF (Total Unduplicated Reach and Frequency)** adapts the [GCS expert selection proposal](https://github.com/GeniusVentures/GeniusCognitiveSystem/issues/39) to training examples. Here a question can address multiple gaps. This is a selection proxy. Only student evaluation can show that a gap closed.
+
+For candidate `i` and gap `g`, let `A[i,g]` be the verified binary match, `x[i]` the binary selection and `w[g]` a positive frozen workload weight. Default to equal weights. Include exploration questions in every total.
+
+```text
+frequency[g] = sum_i A[i,g] * x[i]
+reach        = sum_g w[g] * indicator(frequency[g] >= 1)
+repeat       = sum_g w[g] * indicator(frequency[g] >= 2)
+```
+
+Maximize reach first. Among equal-reach batches maximize repeat coverage, then the sum of B scores, then use stable ID order. Each gap contributes once to reach. A third example of the same gap earns no further frequency credit. Require exactly 16 questions including the four fixed choices. Charge a positive estimated cost floor and enforce both budget limits and the family cap. For A and B take the highest ranked feasible questions while reserving room to complete the batch.
+
+Solve C offline as a binary optimization problem. Record the solver, revision, seed, time limit, objective, bound and status. Verify a small fixture by enumeration. If exact search times out, report the best feasible solution and bound or a separately labeled greedy estimate. Never claim optimality for a heuristic. Record infeasibility explicitly. Freeze reserve order before labeling and recompute achieved reach on accepted examples.
+
+### Distillation and continuity
+
+Feed the accepted prompt and verified answer pairs to §4. Retain the same response loss in all arms. Embeddings guide acquisition here. Direct representation distillation is a separate follow-up that could align pooled student states with compatible cached teacher vectors through a training-only projection. It would require paired text, a separate control and validation after removing the projection.
+
+Keep embeddings, the optimizer and gap matrix on the training host. Do not add an encoder or index to the deployed ELM. Apply §§5–7 to each candidate. Preserve selection manifests and retained-skill evidence for later EGGROLL replay. Never use reach alone as fitness or authority to replace a deployed specialist.

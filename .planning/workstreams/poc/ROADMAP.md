@@ -28,6 +28,13 @@ Scope is bounded to what a Python training pipeline can prove. Distributed swarm
 - [ ] Freeze the D1 parent and evaluation sets, then rank student-generated questions against a seeded uniform control (#122, #123).
 - [ ] Train and reload both SGFP4 candidates under matched budgets. Report learning gain, retention, cost and offline replay without changing D1 (#124, #125).
 
+## POC-D3 | Embedding-Guided Knowledge Acquisition and Distillation
+
+**Planned** for Shuki Zanyovka after D2 evidence review. Estimate two hands-on days. See the [D3 plan](milestones/POC-D3-PLAN.md), [Architecture §10](Architecture.md#10-embedding-guided-knowledge-acquisition-and-distillation) and [milestone 3](https://github.com/GeniusVentures/GNUS-NEO-SWARM/milestone/3).
+
+- [ ] [#126](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/126) and [#127](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/127) · Freeze the technical QA pool, reuse approved embeddings and compare curiosity, embedding novelty and TURF batch coverage.
+- [ ] [#128](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/128) and [#129](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/129) · Distill and reload three matched SGFP4 candidates. Measure retention and learning per dollar and training hour. Preserve D1 and D2.
+
 ## Phase Details
 
 ### Phase 1: Pipeline Hardening
