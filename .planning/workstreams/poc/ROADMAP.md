@@ -16,10 +16,10 @@ Scope is bounded to what a Python training pipeline can prove. Distributed swarm
 
 ## POC-D1 | Four compact SGFP4 specialists
 
-**Planned** for Shuki Zanyovka, pending GitHub access. Allow two hands-on days. Use the existing MLX pipeline from Phases 2–4 independently of Phase 5. Follow the [six-task plan and acceptance checklist](milestones/POC-D1-PLAN.md).
+**Planned** for Shuki Zanyovka, pending GitHub access. Allow two hands-on days. Use GLM-5.4 and DeepSeek V4 Pro as remote teachers. Select the student trainer through Python configuration (`training.backend`). Prove one real backend using Phases 2–4. Full Unsloth integration remains in Phase 5. Follow the [six-task plan and acceptance checklist](milestones/POC-D1-PLAN.md).
 
-- [ ] Day 1 (D1-01 through D1-03) · Freeze teacher, student, data and budget. Distill, export and independently reload technical QA.
-- [ ] Day 2 (D1-04 through D1-06) · Repeat for code, encyclopedic and patents. Compare all four against baseline, verify SGFP4 quality gates and hand off reproducible artifacts.
+- [ ] Day 1 (D1-01 through D1-03) · Verify both teachers, cache approved examples, pin the compact student and budget, and test backend selection. Distill, export and independently reload technical QA.
+- [ ] Day 2 (D1-04 through D1-06) · Repeat for code, encyclopedic and patents. Compare all four against baseline, verify SGFP4 quality gates and demonstrate replay without teacher calls.
 
 ## Phase Details
 
