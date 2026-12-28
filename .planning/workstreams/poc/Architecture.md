@@ -133,3 +133,34 @@ Preserve approved source decisions with criteria, semantic choices, verified out
 - [ ] Fixture outputs cannot satisfy delivery checks. Corrupted tensors and incomplete packages fail before inference.
 - [ ] All four exports reload independently and have measured results. Record untested device combinations explicitly.
 - [ ] The replay command resolves pinned inputs without teacher calls. The handoff identifies the trainable parent and preserves future rollback evidence.
+
+## 9. Curiosity-Driven Active Distillation
+
+**POC-D2** starts after the [four-model handoff](milestones/POC-D1-PLAN.md). The [experiment plan](milestones/POC-D2-PLAN.md) tests whether the student can choose more useful questions than uniform sampling. Python runs this loop offline. D1 remains the immutable baseline.
+
+### From a mistake to a training example
+
+1. **Probe.** Give the frozen technical QA student discovery prompts with checkable answers. Record the prompt family, model revision, response, verifier outcome and any bounded choice scores. A verified mistake counts even when the student was confident.
+2. **Propose.** Ask the student to identify the missing distinction and generate a question that changes one relevant condition. For example, after confusing a timeout with a refusal, vary whether the remote service replies. Keep the source ID and testable criterion. The proposed answer carries no authority.
+3. **Select.** Filter for relevance, permitted use and a reliable way to score the answer. Remove duplicates and near copies of protected splits. Freeze a common candidate pool before either arm sees teacher answers.
+4. **Teach.** Query GLM-5.4 and DeepSeek V4 Pro under §3. Verify responses against references or executable checks. Quarantine unresolved conflicts. Student-generated questions and teacher-generated answers are synthetic data. Store the source evidence separately.
+5. **Learn.** Train from a copy of the accepted trainable parent with approved historical replay. Compare actual held-out improvement after SGFP4 reload. Use development feedback only to propose a later round. Never feed final test cases or their errors back into acquisition.
+
+### Selection policy
+
+For eligible questions, use a transparent first-pass priority score. Normalize each factor to [0, 1] and record the rule version, inputs, seed and selection reason.
+
+```text
+gap = max(verified_error, available_uncertainty, available_disagreement)
+priority = gap * novelty * relevance * learnability / max(estimated_cost, cost_floor)
+```
+
+A verified error scores 1. Omit unavailable signals. A question without gap evidence can enter the exploration sample. Use source diversity for novelty, domain fit for relevance and evidence of a checkable, teachable distinction for learnability. Use a positive cost floor and frozen token estimates. Break ties by stable ID. Cap variants per family and reserve one in four slots for seeded random exploration. This score orders requests. It gives no probability of correctness.
+
+Use §6 conformal set size only for bounded decisions with a matching calibration artifact and adequate independent data. Record missing calibration and continue with verified errors. A broad set can reflect ambiguous input. Clarify or discard underspecified questions before training.
+
+### Evidence and limits
+
+Compare ranked selection plus exploration with a seeded uniform draw from the same pool. This isolates **selection** among student proposals. A separate study would be needed to measure the effect of generating the questions themselves. Run one round and stop at the budget limit, exhausted eligible pool or failed integrity check. Record overlapping selections and reuse identical cached responses. Account for logical teacher cost per arm separately from actual shared spend.
+
+Preserve the accepted parent, replay manifest, acquisition records and both candidate branches under §7. Treat verified learning gain and retained skills as evidence for future EGGROLL fitness. Do not reward uncertainty or the number of questions generated. No automatic promotion, live device training or collection of private workload traces belongs in D2.
