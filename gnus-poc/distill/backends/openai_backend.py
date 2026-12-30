@@ -1,8 +1,15 @@
 """OpenAI-compatible API backend using the ``openai`` Python SDK."""
 
+import json
+import urllib.error
+import urllib.request
+
 from openai import OpenAI
 
 from distill.backends.base import TeacherBackend
+
+#: Timeout for the free model-listing and routing probes (never a completion).
+_PROBE_TIMEOUT_SECONDS = 10.0
 
 
 class OpenAIBackend(TeacherBackend):
@@ -23,6 +30,23 @@ class OpenAIBackend(TeacherBackend):
     @property
     def backend_type(self) -> str:
         return "openai"
+
+    def list_models(self) -> list:
+        return sorted(model.id for model in self._client.models.list())
+
+    def provider_mapping(self) -> dict:
+        request = urllib.request.Request(
+            f"{self._client.base_url}".rstrip("/") + "/model/info",
+            headers={"Authorization": f"Bearer {self._api_key}"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self._PROBE_TIMEOUT_SECONDS) as response:
+                entries = json.loads(response.read().decode("utf-8"))["data"]
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return {}  # plain OpenAI-compatible server: no routing information
+            raise
+        return {entry["model_name"]: entry["litellm_params"]["model"] for entry in entries}
 
     def generate(
         self,

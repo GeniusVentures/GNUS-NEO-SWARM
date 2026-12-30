@@ -1,0 +1,41 @@
+# POC-D1 run profile — four compact SGFP4 specialists (GNUS-NEO-SWARM#116–121).
+#
+# Layered over config/pipeline.yaml and config/specialists/<niche>.yaml:
+#   python training/preflight.py --niche qa_technical --profile config/runs/poc_d1.yaml
+# Dicts merge over the defaults; `models` and `teacher_benchmark` are replaced as
+# a whole so this run's teacher roster is exactly the two models below, and lists
+# replace. Shared defaults, other specialists' checkpoints and other runs are
+# untouched. Credentials stay in the local environment (never here).
+
+models:
+  glm-5.4:
+    endpoint: litellm
+    model_id: "glm-5.4"
+  deepseek-v4-pro:
+    endpoint: litellm
+    model_id: "deepseek-v4-pro"
+
+teacher:
+  level1: "glm-5.4"        # primary teacher: every generate() without a model lands here
+  cascade: false           # drop the mandatory deepseek-v4-fast first pass for this run
+  cache_only: false        # flip to true for the #120 replay: zero teacher charges
+  budget_cap_usd: 5.0      # cumulative cap; shared with every run through artifacts/.budget_state.json
+
+# Domain evidence for teacher choice arrives with #117. The cascade is off, so
+# the table is not consulted; it is kept empty rather than given invented scores.
+teacher_benchmark: {}
+
+pipeline:
+  specialists: ["qa_technical", "code", "encyclopedic", "patents"]
+
+paths:
+  data_dir: "data/runs/poc_d1"
+  models_dir: "models/runs/poc_d1"
+  artifacts_dir: "artifacts/runs/poc_d1"
+
+training:
+  backend: mlx                                   # selected independently of the teachers
+  base_model: "mlx-community/Qwen3-0.6B-bf16"    # compact student; no 30B backbone, no parent
+  base_revision: "42096995f6402fde107068cf530136fe64b604f8"
+  objective: response_distillation               # learn from verified teacher text
+  max_package_mb: 300                            # complete SGFP4 package ceiling for one ELM

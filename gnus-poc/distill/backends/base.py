@@ -56,6 +56,24 @@ class TeacherBackend(ABC):
     def backend_type(self) -> str:
         """Return a short identifier for this backend (e.g. ``"openai"``)."""
 
+    def list_models(self) -> list:
+        """Return the model ids the endpoint advertises right now.
+
+        Raises:
+            NotImplementedError: When the endpoint protocol has no model
+                listing; callers treat the result as unverified.
+        """
+        raise NotImplementedError(f"{self.backend_type} endpoints cannot list models")
+
+    def provider_mapping(self) -> dict:
+        """Return advertised model id -> provider model behind it.
+
+        Empty when the endpoint does not publish routing information. LiteLLM
+        proxies answer ``GET /model/info`` with ``litellm_params.model`` per
+        alias, which is the provider mapping a run record must keep.
+        """
+        return {}
+
     # ------------------------------------------------------------------
     # Concrete — subclasses MAY override
     # ------------------------------------------------------------------

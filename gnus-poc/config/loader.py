@@ -32,35 +32,66 @@ class ConfigValidationError(Exception):
 
 # Allowed values for endpoints.<name>.apiType
 _VALID_API_TYPES = frozenset({"openai", "anthropic"})
+_VALID_TRAINING_OBJECTIVES = frozenset({"response_distillation"})
+
+#: Top-level keys a run profile replaces instead of merging: the teacher roster
+#: and the benchmark table that must only reference roster members.
+_REPLACED_KEYS = frozenset({"models", "teacher_benchmark"})
+
+
+def _merge_overlay(base: dict, overlay: dict) -> dict:
+    """Deep-merge *overlay* into *base* in place and return *base*.
+
+    Dicts merge recursively; lists and scalars replace. Top-level keys listed in
+    ``_REPLACED_KEYS`` replace as a whole so a run profile can shrink a set
+    (its teacher roster) instead of only adding to it.
+    """
+    for key, overlay_value in overlay.items():
+        if key in _REPLACED_KEYS or not isinstance(overlay_value, dict) or not overlay_value:
+            base[key] = overlay_value
+        elif isinstance(base.get(key), dict):
+            _merge_overlay(base[key], overlay_value)
+        else:
+            base[key] = overlay_value
+    return base
 
 
 class ConfigLoader:
-    """Loads, validates, and resolves the two-layer pipeline configuration.
+    """Loads, validates, and resolves the layered pipeline configuration.
 
-    On construction, loads config/pipeline.yaml and all config/specialists/*.yaml
-    files. Validation runs immediately — a ConfigValidationError is raised for
+    Layers, lowest priority first: ``config/pipeline.yaml`` defaults, the
+    per-specialist overrides in ``config/specialists/<niche>.yaml``, and an
+    optional run profile (``run_profile``) that changes one experiment without
+    touching the shared defaults. Validation runs immediately on the defaults
+    and again on every effective config — a ConfigValidationError is raised for
     any schema violation.
     """
 
-    def __init__(self, project_root: Path) -> None:
+    def __init__(self, project_root: Path, run_profile: Optional[Path] = None) -> None:
         self._project_root = project_root
         self._global_config: Dict[str, Any] = self._load_global_config()
         self._specialist_configs: Dict[str, Dict[str, Any]] = self._load_specialist_configs()
-        self._validate()
+        self._run_profile: Dict[str, Any] = self._load_run_profile(run_profile)
+        self._validate(self._global_config)
 
     # -- public API ----------------------------------------------------------------
 
     def get_effective_config(self, niche: str) -> Dict[str, Any]:
-        """Return the effective config for *niche*, with per-specialist overrides applied.
+        """Return the effective config for *niche*, with all layers applied.
 
         The effective config starts as a deep copy of the global config. If a
-        specialist config exists for ``niche``, its values are deep-merged:
-        dict values merge recursively, lists and scalars replace the global
-        default.
+        specialist config exists for ``niche``, its values are deep-merged.
+        The run profile, when one was given, is deep-merged last: dict values
+        merge recursively, lists and scalars replace the lower layer.
 
-        Raises ConfigValidationError if *niche* is not in ``pipeline.specialists``.
+        Raises ConfigValidationError if *niche* is not in ``pipeline.specialists``
+        (as the run profile may have narrowed it) or the merged result fails
+        schema validation.
         """
         specialists_list = self._global_config.get("pipeline", {}).get("specialists", [])
+        narrowed = self._run_profile.get("pipeline", {}).get("specialists")
+        if narrowed is not None:
+            specialists_list = narrowed
         if niche not in specialists_list:
             raise ConfigValidationError(
                 f"pipeline.specialists",
@@ -74,6 +105,8 @@ class ConfigLoader:
             specialist_data = self._load_yaml(spec_path)
             self._apply_specialist_overrides(effective, specialist_data)
 
+        _merge_overlay(effective, copy.deepcopy(self._run_profile))
+        self._validate(effective)
         return effective
 
     # -- private: loading -----------------------------------------------------------
@@ -106,21 +139,66 @@ class ConfigLoader:
         with open(path, "r") as fh:
             return yaml.safe_load(fh) or {}
 
+    def _load_run_profile(self, run_profile: Optional[Path]) -> Dict[str, Any]:
+        if run_profile is None:
+            return {}
+        if not Path(run_profile).exists():
+            raise ConfigValidationError(
+                "run_profile",
+                f"run profile not found at {run_profile}",
+            )
+        return self._load_yaml(Path(run_profile))
+
     # -- private: validation --------------------------------------------------------
 
-    def _validate(self) -> None:
-        self._validate_endpoints()
-        self._validate_models()
-        self._validate_teacher()
-        self._validate_teacher_benchmark()
-        self._validate_pipeline_specialists()
-        self._validate_fp4_export()
-        self._validate_training_convergence()
-        self._validate_eval_gates()
-        self._validate_router_config()
+    def _validate(self, cfg: Dict[str, Any]) -> None:
+        self._validate_endpoints(cfg)
+        self._validate_models(cfg)
+        self._validate_teacher(cfg)
+        self._validate_teacher_benchmark(cfg)
+        self._validate_pipeline_specialists(cfg)
+        self._validate_fp4_export(cfg)
+        self._validate_training_convergence(cfg)
+        self._validate_training_backend(cfg)
+        self._validate_eval_gates(cfg)
+        self._validate_router_config(cfg)
 
-    def _validate_endpoints(self) -> None:
-        endpoints = self._global_config.get("endpoints")
+    def _validate_training_backend(self, cfg: Dict[str, Any]) -> None:
+        training = cfg.get("training")
+        if not isinstance(training, dict):
+            return
+
+        backend = training.get("backend")
+        if backend is not None and (not isinstance(backend, str) or not backend.strip()):
+            raise ConfigValidationError(
+                "training.backend", f"must be a non-empty string, got {backend!r}"
+            )
+
+        base_model = training.get("base_model")
+        if base_model is not None and (not isinstance(base_model, str) or not base_model.strip()):
+            raise ConfigValidationError(
+                "training.base_model", f"must be a non-empty string, got {base_model!r}"
+            )
+
+        base_revision = training.get("base_revision")
+        if base_revision is not None and (not isinstance(base_revision, str) or not base_revision.strip()):
+            raise ConfigValidationError(
+                "training.base_revision", f"must be a non-empty string, got {base_revision!r}"
+            )
+
+        objective = training.get("objective")
+        if objective is not None and objective not in _VALID_TRAINING_OBJECTIVES:
+            raise ConfigValidationError(
+                "training.objective",
+                f"must be one of {sorted(_VALID_TRAINING_OBJECTIVES)}, got '{objective}'",
+            )
+
+        max_mb = training.get("max_package_mb")
+        if max_mb is not None and (not isinstance(max_mb, (int, float)) or max_mb <= 0):
+            raise ConfigValidationError("training.max_package_mb", "must be a number > 0")
+
+    def _validate_endpoints(self, cfg: Dict[str, Any]) -> None:
+        endpoints = cfg.get("endpoints")
         if not isinstance(endpoints, dict) or len(endpoints) == 0:
             raise ConfigValidationError("endpoints", "must be a non-empty dictionary")
 
@@ -138,12 +216,12 @@ class ConfigLoader:
                     f"must be one of {sorted(_VALID_API_TYPES)}, got '{ep_data['apiType']}'",
                 )
 
-    def _validate_models(self) -> None:
-        models = self._global_config.get("models")
+    def _validate_models(self, cfg: Dict[str, Any]) -> None:
+        models = cfg.get("models")
         if not isinstance(models, dict) or len(models) == 0:
             raise ConfigValidationError("models", "must be a non-empty dictionary")
 
-        endpoints = set(self._global_config.get("endpoints", {}).keys())
+        endpoints = set(cfg.get("endpoints", {}).keys())
 
         for model_name, model_data in models.items():
             prefix = f"models.{model_name}"
@@ -159,8 +237,8 @@ class ConfigLoader:
                     f"available endpoints: {', '.join(sorted(endpoints))}",
                 )
 
-    def _validate_teacher(self) -> None:
-        teacher = self._global_config.get("teacher")
+    def _validate_teacher(self, cfg: Dict[str, Any]) -> None:
+        teacher = cfg.get("teacher")
         if not isinstance(teacher, dict):
             raise ConfigValidationError("teacher", "must be a dictionary")
 
@@ -168,7 +246,7 @@ class ConfigLoader:
             raise ConfigValidationError("teacher.level1", "missing required field 'level1'")
 
         level1_model = teacher["level1"]
-        models = self._global_config.get("models", {})
+        models = cfg.get("models", {})
         if level1_model not in models:
             raise ConfigValidationError(
                 "teacher.level1",
@@ -176,12 +254,16 @@ class ConfigLoader:
                 f"available models: {', '.join(sorted(models.keys()))}",
             )
 
-    def _validate_teacher_benchmark(self) -> None:
-        benchmark = self._global_config.get("teacher_benchmark")
+        for flag in ("cascade", "cache_only"):
+            if flag in teacher and not isinstance(teacher[flag], bool):
+                raise ConfigValidationError(f"teacher.{flag}", "must be a boolean")
+
+    def _validate_teacher_benchmark(self, cfg: Dict[str, Any]) -> None:
+        benchmark = cfg.get("teacher_benchmark")
         if not isinstance(benchmark, dict):
             raise ConfigValidationError("teacher_benchmark", "must be a dictionary")
 
-        models = set(self._global_config.get("models", {}).keys())
+        models = set(cfg.get("models", {}).keys())
 
         for domain, domain_scores in benchmark.items():
             prefix = f"teacher_benchmark.{domain}"
@@ -200,8 +282,8 @@ class ConfigLoader:
                         f"score must be a number, got {type(score).__name__}",
                     )
 
-    def _validate_training_convergence(self) -> None:
-        training = self._global_config.get("training")
+    def _validate_training_convergence(self, cfg: Dict[str, Any]) -> None:
+        training = cfg.get("training")
         if not isinstance(training, dict):
             return
 
@@ -249,8 +331,8 @@ class ConfigLoader:
                     "training.val_loss_threshold", "must be a number > 0"
                 )
 
-    def _validate_eval_gates(self) -> None:
-        evaluation = self._global_config.get("evaluation")
+    def _validate_eval_gates(self, cfg: Dict[str, Any]) -> None:
+        evaluation = cfg.get("evaluation")
         if not isinstance(evaluation, dict):
             return
 
@@ -289,8 +371,8 @@ class ConfigLoader:
                         "must be a number between 0 and 100",
                     )
 
-    def _validate_router_config(self) -> None:
-        router = self._global_config.get("router")
+    def _validate_router_config(self, cfg: Dict[str, Any]) -> None:
+        router = cfg.get("router")
         if not isinstance(router, dict):
             return
 
@@ -303,7 +385,7 @@ class ConfigLoader:
 
         default_spec = router.get("default_specialist")
         if default_spec is not None:
-            specialists = self._global_config.get("pipeline", {}).get("specialists", [])
+            specialists = cfg.get("pipeline", {}).get("specialists", [])
             if default_spec not in specialists:
                 raise ConfigValidationError(
                     "router.default_specialist",
@@ -316,8 +398,8 @@ class ConfigLoader:
                 "router.fallback_chain_enabled", "must be a boolean"
             )
 
-    def _validate_pipeline_specialists(self) -> None:
-        pipeline = self._global_config.get("pipeline")
+    def _validate_pipeline_specialists(self, cfg: Dict[str, Any]) -> None:
+        pipeline = cfg.get("pipeline")
         if not isinstance(pipeline, dict):
             raise ConfigValidationError("pipeline", "must be a dictionary")
 
@@ -334,14 +416,14 @@ class ConfigLoader:
                     "must be a string",
                 )
 
-    def _validate_fp4_export(self) -> None:
+    def _validate_fp4_export(self, cfg: Dict[str, Any]) -> None:
         """Validate the fp4_export configuration block.
 
         Per D-08: fp4_export is optional (Phase 1/2 may run without quantization).
         When present, validates error_thresholds per block size, ternary_delta range,
         min_block_size power-of-2, laplacian_levels, and log_mode_enabled type.
         """
-        fp4_export = self._global_config.get("fp4_export")
+        fp4_export = cfg.get("fp4_export")
 
         # fp4_export block is optional — absent means quantization not configured
         if fp4_export is None:
@@ -564,7 +646,7 @@ if __name__ == "__main__":
     # Test 9: fp4_export validation — no error on valid config
     try:
         fp4_export = loader._global_config.get("fp4_export", {})
-        loader._validate_fp4_export()
+        loader._validate_fp4_export(loader._global_config)
         check("fp4_export validation passes on valid config", True)
     except ConfigValidationError as exc:
         check("fp4_export validation passes on valid config", False, str(exc))
@@ -577,7 +659,7 @@ if __name__ == "__main__":
         bad_et = {k: v for k, v in saved_et.items() if k != 4 and k != "4"}
         loader._global_config["fp4_export"]["error_thresholds"] = bad_et
         try:
-            loader._validate_fp4_export()
+            loader._validate_fp4_export(loader._global_config)
             check("missing block size 4 raises ConfigValidationError", False, "no exception raised")
         except ConfigValidationError as exc:
             check("missing block size 4 raises ConfigValidationError", "missing required block size: 4" in str(exc), str(exc))
@@ -593,7 +675,7 @@ if __name__ == "__main__":
         bad_et[64]["max_mse"] = -1.0
         loader._global_config["fp4_export"]["error_thresholds"] = bad_et
         try:
-            loader._validate_fp4_export()
+            loader._validate_fp4_export(loader._global_config)
             check("negative max_mse raises ConfigValidationError", False, "no exception raised")
         except ConfigValidationError as exc:
             check("negative max_mse raises ConfigValidationError",
@@ -606,7 +688,7 @@ if __name__ == "__main__":
         saved_delta = saved_fp4.get("ternary_delta")
         loader._global_config["fp4_export"]["ternary_delta"] = 1.5
         try:
-            loader._validate_fp4_export()
+            loader._validate_fp4_export(loader._global_config)
             check("ternary_delta=1.5 raises ConfigValidationError", False, "no exception raised")
         except ConfigValidationError as exc:
             check("ternary_delta=1.5 raises ConfigValidationError",
@@ -618,7 +700,7 @@ if __name__ == "__main__":
         saved_mbs = saved_fp4.get("min_block_size")
         loader._global_config["fp4_export"]["min_block_size"] = 3
         try:
-            loader._validate_fp4_export()
+            loader._validate_fp4_export(loader._global_config)
             check("min_block_size=3 raises ConfigValidationError", False, "no exception raised")
         except ConfigValidationError as exc:
             check("min_block_size=3 raises ConfigValidationError",
@@ -628,7 +710,7 @@ if __name__ == "__main__":
     # Test 14: absent fp4_export block does not raise error
     saved_fp4_block = loader._global_config.pop("fp4_export", None)
     try:
-        loader._validate_fp4_export()
+        loader._validate_fp4_export(loader._global_config)
         check("absent fp4_export block succeeds (warning only)", True)
     except ConfigValidationError as exc:
         check("absent fp4_export block succeeds (warning only)", False, str(exc))

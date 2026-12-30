@@ -139,14 +139,22 @@ class SyntheticDataGenerator:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate synthetic data for a specialist niche")
     parser.add_argument("--niche", required=True, help="Specialist niche name")
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="Run profile layered over pipeline.yaml (e.g. config/runs/poc_d1.yaml)",
+    )
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parent.parent
-    loader = ConfigLoader(project_root)
+    run_profile = Path(args.profile) if args.profile else None
+    loader = ConfigLoader(project_root, run_profile=run_profile)
     cfg = loader.get_effective_config(args.niche)
     system_prompt = cfg.get("system_prompt", f"You are a {args.niche} specialist.")
     user_prompts = cfg.get("synthetic_prompts", [f"Explain {args.niche} concepts in detail."])
-    client = TeacherClient(project_root)
-    generator = SyntheticDataGenerator(client, project_root, use_cascade=True)
+    # The run profile decides between the Fast-first cascade and one named teacher.
+    use_cascade = bool(cfg.get("teacher", {}).get("cascade", True))
+    client = TeacherClient(project_root, config=cfg)
+    generator = SyntheticDataGenerator(client, project_root, use_cascade=use_cascade)
     samples = generator.generate_for_niche(args.niche, system_prompt, user_prompts)
     generator.save_to_jsonl(samples, project_root / "artifacts" / "synthetic" / f"{args.niche}.jsonl")

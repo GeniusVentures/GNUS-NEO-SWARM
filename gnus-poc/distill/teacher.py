@@ -80,14 +80,23 @@ class TeacherClient:
     mock backends via ``client._backends`` without triggering real SDK imports.
     """
 
-    def __init__(self, config_path: Optional[Path] = None, project_root: Optional[Path] = None):
+    def __init__(
+        self,
+        config_path: Optional[Path] = None,
+        project_root: Optional[Path] = None,
+        config: Optional[dict] = None,
+    ):
         if project_root is None:
             project_root = Path(__file__).resolve().parent.parent
         self._project_root = project_root
 
-        if config_path is None:
-            config_path = project_root / "config" / "pipeline.yaml"
-        self._config = self._load_config(config_path)
+        if config is not None:
+            # An already-resolved (run-profile merged) config; skip file loading.
+            self._config = config
+        else:
+            if config_path is None:
+                config_path = project_root / "config" / "pipeline.yaml"
+            self._config = self._load_config(config_path)
 
         # --- Endpoints & models (new two-layer config) ---
         endpoints_cfg = self._config.get("endpoints", {})
@@ -113,6 +122,10 @@ class TeacherClient:
         self._circuit_recovery_timeout = float(
             teacher_cfg.get("circuit_breaker_recovery_timeout", 60)
         )
+        # Run-profile switches (POC-D1): a run may drop the Fast-first cascade and
+        # pin itself to cached teacher output only.
+        self._cascade_enabled = bool(teacher_cfg.get("cascade", True))
+        self._cache_only = bool(teacher_cfg.get("cache_only", False))
 
         # --- Backend registry (lazy) ---
         # Store endpoint configs so backends can be constructed on first use.
@@ -429,6 +442,11 @@ class TeacherClient:
         """
         self._check_circuit()
         self._check_budget()
+        if self._cache_only:
+            raise TeacherConfigError(
+                "teacher.cache_only is true for this run: teacher calls are disabled "
+                "(replay from the approved cache; a cache miss must fail, not call out)"
+            )
 
         backend = self._resolve_backend(model_name)
 
@@ -554,7 +572,16 @@ class TeacherClient:
             ``_ResponseWrapper`` with ``.choices[0].message.content`` set to
             the cascade's final content.  The raw response payload is the
             cascade result dict (for logging / inspection).
+
+        Raises:
+            TeacherConfigError: If ``teacher.cascade`` is false for this run
+                (POC-D1 drops the mandatory Fast-first level).
         """
+        if not self._cascade_enabled:
+            raise TeacherConfigError(
+                "teacher.cascade is false for this run; call generate(model_name=...) "
+                "with one of: " + ", ".join(sorted(self._models))
+            )
         result = self._cascade.execute(messages, domain, **kwargs)
         uniform = {
             "content": result.final_content,
@@ -565,8 +592,63 @@ class TeacherClient:
         return _ResponseWrapper(uniform)
 
     # ------------------------------------------------------------------
+    # Model confirmation (free probes — never a completion)
+    # ------------------------------------------------------------------
+
+    def describe_models(self, model_names) -> dict:
+        """Confirm configured teachers against their endpoints before paid work.
+
+        Asks each endpoint which models it lists and which provider model sits
+        behind each alias (LiteLLM ``/model/info``). No completion is requested
+        and no budget is consumed.
+
+        Args:
+            model_names: Keys from the ``models`` config block.
+
+        Returns:
+            ``{model_name: {"model_id", "endpoint", "listed", "provider_model"}}``
+            where ``listed`` is ``True``/``False`` when the endpoint answered and
+            ``None`` when it cannot list models (unverified).
+
+        Raises:
+            TeacherConfigError: If a name is not in the ``models`` block.
+        """
+        report = {}
+        for model_name in model_names:
+            model_cfg = self._models.get(model_name)
+            if model_cfg is None:
+                raise TeacherConfigError(
+                    f"Unknown model '{model_name}'. "
+                    f"Available: {list(self._models.keys())}"
+                )
+            endpoint_name = model_cfg.get("endpoint")
+            model_id = model_cfg.get("model_id", model_name)
+            entry = {
+                "model_id": model_id,
+                "endpoint": endpoint_name,
+                "listed": None,
+                "provider_model": None,
+            }
+            try:
+                backend = self._resolve_backend(model_name)
+                entry["listed"] = model_id in backend.list_models()
+                entry["provider_model"] = backend.provider_mapping().get(model_id)
+            except NotImplementedError:
+                pass  # endpoint cannot list models: stays unverified
+            report[model_name] = entry
+        return report
+
+    # ------------------------------------------------------------------
     # Properties
     # ------------------------------------------------------------------
+
+    @property
+    def cascade_enabled(self):
+        return self._cascade_enabled
+
+    @property
+    def cache_only(self):
+        return self._cache_only
 
     @property
     def total_cost(self):
