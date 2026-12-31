@@ -40,6 +40,9 @@ build/
 gnus-poc/artifacts/
 gnus-poc/data/synthetic/
 gnus-poc/tests/__pycache__/
+# POC-D1 run outputs: datasets, adapters, merged weights and packages stay out of Git
+gnus-poc/data/runs/
+gnus-poc/models/runs/
 
 # IDE
 .idea/

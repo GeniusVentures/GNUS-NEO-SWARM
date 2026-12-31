@@ -15,8 +15,9 @@
 | Rules-Based Routing | ROUTE | doc 03 (Model and Router) | 2 |
 | FP4 Quantization | QUANT | codebase (quantize/*.py) + doc 16 | 3 |
 | Benchmark Evaluation | BMARK | explore session | 3 |
+| Four compact specialists | D1 | POC-D1-PLAN.md | 6 |
 
-**Total v1 requirements: 22**
+**Total v1 requirements: 28**
 
 ---
 
@@ -238,6 +239,15 @@ Benchmark results across runs must be comparable to enable trend analysis. The s
 
 ---
 
+## POC-D1 specialist experiment
+
+- [ ] **D1-01**: Verify teacher access, the pinned student and independent Python backend selection before generation. (#116)
+- [ ] **D1-02**: Freeze approved training data and independent tests for all four domains. (#117)
+- [ ] **D1-03**: Train, merge, export and independently reload one technical QA specialist. (#118)
+- [ ] **D1-04**: Produce distinct code, encyclopedic and patent specialists from the same clean base. (#119)
+- [ ] **D1-05**: Measure quality, integrity and spend, including a cache-only replay. (#120)
+- [ ] **D1-06**: Deliver four independently reloadable packages and a reproducible report. (#121)
+
 ## Traceability
 
 | Requirement | Phase | Status |
@@ -264,5 +274,11 @@ Benchmark results across runs must be comparable to enable trend analysis. The s
 | BMARK-01 | Phase 4 | Pending |
 | BMARK-02 | Phase 4 | Pending |
 | BMARK-03 | Phase 4 | Pending |
+| D1-01 | Phase 4.1 | Pending verification |
+| D1-02 | Phase 4.2 | Pending |
+| D1-03 | Phase 4.3 | Pending |
+| D1-04 | Phase 4.4 | Pending |
+| D1-05 | Phase 4.5 | Pending |
+| D1-06 | Phase 4.6 | Pending |
 
-**Coverage: 22/22 requirements mapped — 100%**
+**Coverage: 28/28 requirements mapped — 100%**

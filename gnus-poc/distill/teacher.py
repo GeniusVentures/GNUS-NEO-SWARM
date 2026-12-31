@@ -36,6 +36,62 @@ NON_RETRYABLE_EXCEPTIONS = (
 
 _SUPPORTED_API_TYPES = ("openai", "anthropic")
 
+#: Shared cumulative-spend ledger. One file for every run and profile; the
+#: teacher client is its only reader and writer.
+BUDGET_STATE_FILE = "artifacts/.budget_state.json"
+DEFAULT_BUDGET_CAP_USD = 5.0
+
+
+def read_budget_state(project_root: Path) -> dict:
+    """Read the shared spend ledger. Fails closed.
+
+    The only reader of ``artifacts/.budget_state.json``. A missing file is a
+    fresh ledger; a corrupt one is an error, never a reset to zero — silently
+    forgetting recorded spend would re-open the cap this ledger exists to hold.
+
+    Returns:
+        ``{"cumulative_cost_usd": float, "version": int}``.
+    """
+    path = Path(project_root) / BUDGET_STATE_FILE
+    if not path.exists():
+        return {"cumulative_cost_usd": 0.0, "version": 1}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        spent = float(data["cumulative_cost_usd"])
+        version = int(data.get("version", 1))
+    except (json.JSONDecodeError, ValueError, TypeError, KeyError, OSError) as exc:
+        raise TeacherConfigError(
+            f"Shared budget ledger {path} is unreadable ({exc}). Repair or remove "
+            f"it deliberately; spend will not be assumed to be zero."
+        ) from exc
+    if spent < 0:
+        raise TeacherConfigError(f"Shared budget ledger {path} has negative spend {spent}")
+    return {"cumulative_cost_usd": spent, "version": version}
+
+
+def _scrub(text: str, secrets) -> str:
+    """Remove every secret value from *text* so it can be recorded or shown."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "<redacted>")
+    return text
+
+
+def _token_counts(uniform) -> tuple:
+    """Return ``(prompt_tokens, completion_tokens)`` from a backend's uniform dict.
+
+    The provider bills a call whether or not it reports usage, so a missing or
+    malformed count is a failure of that provider route, never a zero — and
+    never a reason to retry (which would bill again). Raises ``TeacherConfigError``
+    when either count is absent, negative or not an integer.
+    """
+    prompt = (uniform or {}).get("prompt_tokens") if isinstance(uniform, dict) else None
+    completion = (uniform or {}).get("completion_tokens") if isinstance(uniform, dict) else None
+    for name, value in (("prompt_tokens", prompt), ("completion_tokens", completion)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise TeacherConfigError(f"{name} is {value!r}")
+    return prompt, completion
+
 
 def _backend_class_for(api_type: str):
     """Resolve apiType string to backend class."""
@@ -80,14 +136,23 @@ class TeacherClient:
     mock backends via ``client._backends`` without triggering real SDK imports.
     """
 
-    def __init__(self, config_path: Optional[Path] = None, project_root: Optional[Path] = None):
+    def __init__(
+        self,
+        config_path: Optional[Path] = None,
+        project_root: Optional[Path] = None,
+        config: Optional[dict] = None,
+    ):
         if project_root is None:
             project_root = Path(__file__).resolve().parent.parent
         self._project_root = project_root
 
-        if config_path is None:
-            config_path = project_root / "config" / "pipeline.yaml"
-        self._config = self._load_config(config_path)
+        if config is not None:
+            # An already-resolved (run-profile merged) config; skip file loading.
+            self._config = config
+        else:
+            if config_path is None:
+                config_path = project_root / "config" / "pipeline.yaml"
+            self._config = self._load_config(config_path)
 
         # --- Endpoints & models (new two-layer config) ---
         endpoints_cfg = self._config.get("endpoints", {})
@@ -107,12 +172,12 @@ class TeacherClient:
         self._max_retries = int(teacher_cfg.get("max_retries", 3))
         self._backoff_base = float(teacher_cfg.get("backoff_base_seconds", 2.0))
         self._budget_cap = float(teacher_cfg.get("budget_cap_usd", 5.0))
-        self._max_consecutive_failures = int(
-            teacher_cfg.get("circuit_breaker_failure_threshold", 5)
-        )
-        self._circuit_recovery_timeout = float(
-            teacher_cfg.get("circuit_breaker_recovery_timeout", 60)
-        )
+        self._max_consecutive_failures = int(teacher_cfg.get("circuit_breaker_failure_threshold", 5))
+        self._circuit_recovery_timeout = float(teacher_cfg.get("circuit_breaker_recovery_timeout", 60))
+        # Run-profile switches (POC-D1): a run may drop the Fast-first cascade and
+        # pin itself to cached teacher output only.
+        self._cascade_enabled = bool(teacher_cfg.get("cascade", True))
+        self._cache_only = bool(teacher_cfg.get("cache_only", False))
 
         # --- Backend registry (lazy) ---
         # Store endpoint configs so backends can be constructed on first use.
@@ -127,6 +192,9 @@ class TeacherClient:
                 )
             api_key = self._resolve_api_key(endpoint_name, api_type)
             self._endpoint_registry[endpoint_name] = (ep_cfg, api_key)
+
+        # Secret values, for scrubbing anything derived from an SDK exception.
+        self._api_keys = {key for _cfg, key in self._endpoint_registry.values()}
 
         # Lazily-created backend instances.  Tests may replace entries with mocks.
         self._backends = {}
@@ -155,7 +223,7 @@ class TeacherClient:
         self._error_log_path = project_root / "artifacts" / "api_errors.jsonl"
         self._cost_log_path.parent.mkdir(parents=True, exist_ok=True)
 
-        self._budget_state_path = project_root / "artifacts" / ".budget_state.json"
+        self._budget_state_path = project_root / BUDGET_STATE_FILE
         self._load_budget_state()
 
     # ------------------------------------------------------------------
@@ -232,19 +300,12 @@ class TeacherClient:
         """
         model_cfg = self._models.get(model_name)
         if model_cfg is None:
-            raise TeacherConfigError(
-                f"Unknown model '{model_name}'. "
-                f"Available: {list(self._models.keys())}"
-            )
+            raise TeacherConfigError(f"Unknown model '{model_name}'. Available: {list(self._models.keys())}")
         endpoint_name = model_cfg.get("endpoint")
         if endpoint_name is None:
-            raise TeacherConfigError(
-                f"Model '{model_name}' has no 'endpoint' configured."
-            )
+            raise TeacherConfigError(f"Model '{model_name}' has no 'endpoint' configured.")
         if endpoint_name not in self._endpoint_registry:
-            raise TeacherConfigError(
-                f"Endpoint '{endpoint_name}' not found for model '{model_name}'."
-            )
+            raise TeacherConfigError(f"Endpoint '{endpoint_name}' not found for model '{model_name}'.")
         return self._get_or_create_backend(endpoint_name)
 
     # ------------------------------------------------------------------
@@ -254,6 +315,7 @@ class TeacherClient:
     def _estimate_cost(self, prompt_tokens: int, completion_tokens: int) -> float:
         # Use the default formula from TeacherBackend
         from distill.backends.base import TeacherBackend
+
         return TeacherBackend.estimate_cost(prompt_tokens, completion_tokens)
 
     # ------------------------------------------------------------------
@@ -288,36 +350,18 @@ class TeacherClient:
     # ------------------------------------------------------------------
 
     def _load_budget_state(self):
-        """Load cumulative spend from ``artifacts/.budget_state.json``.
+        """Load cumulative spend from the shared ledger (see :func:`read_budget_state`).
 
-        Budget state file format::
-
-            {
-                "cumulative_cost_usd": 1.234,
-                "budget_cap_usd": 5.0,
-                "last_updated": "2026-06-19T12:00:00+00:00",
-                "version": 1
-            }
-
-        If the file does not exist the budget starts at ``0.0``.
+        If the file does not exist the budget starts at ``0.0``. A corrupt file
+        raises ``TeacherConfigError``: spend is never assumed to be zero.
         The budget state file can be edited manually — it is a soft
         cost-control limit, not a security boundary (see T-04-01).
         """
+        state = read_budget_state(self._project_root)
+        self._total_cost = state["cumulative_cost_usd"]
+        self._budget_version = state["version"]
         if self._budget_state_path.exists():
-            try:
-                data = json.loads(self._budget_state_path.read_text())
-                self._total_cost = float(data.get("cumulative_cost_usd", 0.0))
-                self._budget_version = int(data.get("version", 1))
-                print(
-                    f"Budget state loaded: ${self._total_cost:.4f} "
-                    f"of ${self._budget_cap:.2f}"
-                )
-            except (json.JSONDecodeError, ValueError, KeyError):
-                self._total_cost = 0.0
-                self._budget_version = 1
-        else:
-            self._total_cost = 0.0
-            self._budget_version = 1
+            print(f"Budget state loaded: ${self._total_cost:.4f} of ${self._budget_cap:.2f}")
 
     def _save_budget_state(self):
         """Persist current cumulative spend to ``artifacts/.budget_state.json``.
@@ -375,10 +419,7 @@ class TeacherClient:
             return  # allow one probe request
 
         remaining = self._circuit_recovery_timeout - elapsed
-        raise CircuitBreakerOpenError(
-            f"Circuit breaker open. {remaining:.0f}s remaining "
-            f"until half-open probe."
-        )
+        raise CircuitBreakerOpenError(f"Circuit breaker open. {remaining:.0f}s remaining until half-open probe.")
 
     def _check_budget(self):
         """Raise ``BudgetExceededError`` when cumulative spend hits the cap.
@@ -386,10 +427,16 @@ class TeacherClient:
         Budget enforcement reads the persisted total from disk on startup
         (see ``_load_budget_state``), so the cap applies across runs.
         """
-        if self._total_cost >= self._budget_cap:
-            raise BudgetExceededError(
-                f"Budget cap exceeded: ${self._total_cost:.4f} >= ${self._budget_cap:.2f}"
-            )
+        if self.budget_exhausted():
+            raise BudgetExceededError(f"Budget cap exceeded: ${self._total_cost:.4f} >= ${self._budget_cap:.2f}")
+
+    def budget_exhausted(self) -> bool:
+        """``True`` once recorded cumulative spend has reached the cap.
+
+        The one home of the cap rule; preflight and every caller read this
+        rather than restating the comparison.
+        """
+        return self._total_cost >= self._budget_cap
 
     # ------------------------------------------------------------------
     # Retry classification
@@ -427,6 +474,12 @@ class TeacherClient:
         Returns:
             ``_ResponseWrapper`` with ``.choices[0].message.content`` and ``.usage``.
         """
+        if self._cache_only:
+            # Replay kill switch: refuse before any gate that could mask it.
+            raise TeacherConfigError(
+                "teacher.cache_only is true for this run: teacher calls are disabled "
+                "(replay from the approved cache; a cache miss must fail, not call out)"
+            )
         self._check_circuit()
         self._check_budget()
 
@@ -449,12 +502,25 @@ class TeacherClient:
                     temperature=temperature,
                     **kwargs,
                 )
+                # The provider has billed this call by now. A response without
+                # usable token counts must not be retried (that would bill again
+                # while recording nothing) and must not be treated as free:
+                # charge the worst case, then refuse.
+                try:
+                    prompt_tokens, completion_tokens = _token_counts(uniform)
+                except TeacherConfigError as exc:
+                    self._charge(model_name, 0, max_tokens)
+                    raise TeacherConfigError(
+                        f"Teacher '{model_name}' returned no usable token usage "
+                        f"({exc}); charged the maximum estimate and not retrying."
+                    ) from exc
                 # Success — close the circuit if it was half-open
                 if self._circuit_half_open:
                     self._circuit_open = False
                     self._circuit_half_open = False
                     self._circuit_opened_at = None
                     print("Circuit breaker closed — half-open probe succeeded")
+                self._charge(model_name, prompt_tokens, completion_tokens)
                 return _ResponseWrapper(uniform)
             except NON_RETRYABLE_EXCEPTIONS:
                 raise
@@ -463,31 +529,39 @@ class TeacherClient:
                 if not self._is_retryable(e):
                     raise
                 self._consecutive_failures += 1
-                self._log_error(type(e).__name__, getattr(e, "status_code", None), str(e))
+                self._log_error(type(e).__name__, getattr(e, "status_code", None), _scrub(str(e), self._api_keys))
 
                 if self._consecutive_failures >= self._max_consecutive_failures:
                     if self._circuit_half_open:
                         # Half-open probe failed — re-open with fresh timer
                         self._circuit_half_open = False
                         self._circuit_opened_at = datetime.now(timezone.utc)
-                        raise CircuitBreakerOpenError(
-                            "Half-open probe failed. Circuit re-opened."
-                        ) from e
+                        raise CircuitBreakerOpenError("Half-open probe failed. Circuit re-opened.") from e
                     if not self._circuit_open:
                         # Open the circuit for the first time
                         self._circuit_open = True
                         self._circuit_opened_at = datetime.now(timezone.utc)
                         self._circuit_half_open = False
                         raise CircuitBreakerOpenError(
-                            f"Circuit breaker opened after "
-                            f"{self._consecutive_failures} consecutive failures."
+                            f"Circuit breaker opened after {self._consecutive_failures} consecutive failures."
                         ) from e
 
                 if attempt < self._max_retries - 1:
-                    delay = self._backoff_base * (2 ** attempt)
+                    delay = self._backoff_base * (2**attempt)
                     time.sleep(delay)
 
         raise last_exception
+
+    # ------------------------------------------------------------------
+    # Accounting (the one place spend is added to the ledger)
+    # ------------------------------------------------------------------
+
+    def _charge(self, model_name: str, prompt_tokens: int, completion_tokens: int) -> None:
+        """Add one billed call to the ledger and persist it immediately."""
+        cost = self._estimate_cost(prompt_tokens, completion_tokens)
+        self._total_cost += cost
+        self._log_cost(model_name, prompt_tokens, completion_tokens, cost)
+        self._save_budget_state()
 
     # ------------------------------------------------------------------
     # Public API
@@ -506,20 +580,15 @@ class TeacherClient:
             ``_ResponseWrapper`` with ``.choices[0].message.content`` and ``.usage``.
         """
         if model_name is None:
-            model_name = self._config["teacher"].get(
-                "level1", list(self._models.keys())[0]
-            )
+            model_name = self._config["teacher"].get("level1", list(self._models.keys())[0])
         if messages is None:
             raise TeacherConfigError("messages parameter is required")
 
+        # Accounting happens inside _call_api at the moment each attempt
+        # returns, so a billed call is never lost between success and ledger.
         response = self._call_api(model_name, messages, **kwargs)
         self._consecutive_failures = 0
         self._call_count += 1
-        usage = response.usage
-        cost = self._estimate_cost(usage.prompt_tokens, usage.completion_tokens)
-        self._total_cost += cost
-        self._log_cost(model_name, usage.prompt_tokens, usage.completion_tokens, cost)
-        self._save_budget_state()
         return response
 
     def generate_with_logprobs(self, model_name: Optional[str] = None, messages=None, **kwargs):
@@ -554,7 +623,16 @@ class TeacherClient:
             ``_ResponseWrapper`` with ``.choices[0].message.content`` set to
             the cascade's final content.  The raw response payload is the
             cascade result dict (for logging / inspection).
+
+        Raises:
+            TeacherConfigError: If ``teacher.cascade`` is false for this run
+                (POC-D1 drops the mandatory Fast-first level).
         """
+        if not self._cascade_enabled:
+            raise TeacherConfigError(
+                "teacher.cascade is false for this run; call generate(model_name=...) "
+                "with one of: " + ", ".join(sorted(self._models))
+            )
         result = self._cascade.execute(messages, domain, **kwargs)
         uniform = {
             "content": result.final_content,
@@ -565,8 +643,69 @@ class TeacherClient:
         return _ResponseWrapper(uniform)
 
     # ------------------------------------------------------------------
+    # Model confirmation (free probes — never a completion)
+    # ------------------------------------------------------------------
+
+    def describe_models(self, model_names) -> dict:
+        """Confirm configured teachers against their endpoints before paid work.
+
+        Asks each endpoint which models it lists and which provider model sits
+        behind each alias (LiteLLM ``/model/info``). No completion is requested
+        and no budget is consumed.
+
+        Args:
+            model_names: Keys from the ``models`` config block.
+
+        Returns:
+            ``{model_name: {"model_id", "endpoint", "listed", "provider_model"}}``
+            where ``listed`` is ``True``/``False`` when the endpoint answered and
+            ``None`` when it cannot list models (unverified).
+
+        Raises:
+            TeacherConfigError: If a name is not in the ``models`` block.
+        """
+        report = {}
+        for model_name in model_names:
+            model_cfg = self._models.get(model_name)
+            if model_cfg is None:
+                raise TeacherConfigError(f"Unknown model '{model_name}'. Available: {list(self._models.keys())}")
+            endpoint_name = model_cfg.get("endpoint")
+            model_id = model_cfg.get("model_id", model_name)
+            entry = {
+                "model_id": model_id,
+                "endpoint": endpoint_name,
+                "listed": None,
+                "provider_model": None,
+                "detail": None,
+            }
+            try:
+                backend = self._resolve_backend(model_name)
+                entry["listed"] = model_id in backend.list_models()
+                entry["provider_model"] = backend.provider_mapping().get(model_id)
+            except NotImplementedError:
+                pass  # endpoint cannot list models: stays unverified
+            except Exception as exc:
+                # Endpoint down, key refused, or a /model/info payload we do not
+                # understand. Report it; a failed probe is never a confirmation.
+                # A listing already obtained from /models is a fact and is kept;
+                # only the step that failed is marked unknown. Just the exception
+                # class and message are kept — never the request (which carries
+                # the key) — and the message is scrubbed in case an SDK echoes it.
+                entry["detail"] = _scrub(f"{type(exc).__name__}: {exc}", self._api_keys)
+            report[model_name] = entry
+        return report
+
+    # ------------------------------------------------------------------
     # Properties
     # ------------------------------------------------------------------
+
+    @property
+    def cascade_enabled(self):
+        return self._cascade_enabled
+
+    @property
+    def cache_only(self):
+        return self._cache_only
 
     @property
     def total_cost(self):

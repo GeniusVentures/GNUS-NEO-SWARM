@@ -1,7 +1,6 @@
 """Tests for TrainingConfig dataclass."""
 
 import yaml
-from pathlib import Path
 
 from training.config import TrainingConfig
 
@@ -26,36 +25,54 @@ class TestTrainingConfig:
         assert args["iters"] == 1000
         assert args["lora_parameters"]["rank"] == 16
 
-    def test_from_yaml(self, tmp_path):
-        pipeline = tmp_path / "pipeline.yaml"
-        pipeline.write_text(yaml.dump({
-            "training": {
-                "batch_size": 2,
-                "iterations": 500,
-                "lora_rank": 8,
-                "use_qlora": False,
+    def test_from_effective_maps_pipeline_iterations_to_iters(self):
+        cfg = TrainingConfig.from_effective(
+            {
+                "training": {
+                    "batch_size": 2,
+                    "iterations": 500,
+                    "lora_rank": 8,
+                    "use_qlora": False,
+                }
             }
-        }))
-        cfg = TrainingConfig.from_yaml(pipeline)
+        )
         assert cfg.batch_size == 2
         assert cfg.iters == 500
         assert cfg.lora_rank == 8
         assert cfg.use_qlora is False
 
-    def test_from_yaml_with_specialist_override(self, tmp_path):
-        pipeline = tmp_path / "pipeline.yaml"
-        pipeline.write_text(yaml.dump({
-            "training": {"batch_size": 4, "lora_rank": 16}
-        }))
+    def test_from_effective_reads_the_already_layered_config(self, tmp_path):
+        """The loader owns specialist + run-profile layering; the producer only maps keys."""
+        from config.loader import ConfigLoader
 
-        spec_dir = tmp_path / "specialists"
-        spec_dir.mkdir()
-        spec_file = spec_dir / "code.yaml"
-        spec_file.write_text(yaml.dump({
-            "training": {"lora_rank": 32, "iterations": 2000}
-        }))
-
-        cfg = TrainingConfig.from_yaml(pipeline, specialist="code")
+        (tmp_path / "config").mkdir()
+        (tmp_path / "config" / "pipeline.yaml").write_text(
+            yaml.dump(
+                {
+                    "endpoints": {"e": {"url": "http://x", "apiType": "openai"}},
+                    "models": {"m": {"endpoint": "e"}},
+                    "teacher": {"level1": "m"},
+                    "teacher_benchmark": {},
+                    "pipeline": {"specialists": ["code"]},
+                    "training": {"batch_size": 4, "lora_rank": 16},
+                }
+            )
+        )
+        (tmp_path / "config" / "specialists").mkdir()
+        (tmp_path / "config" / "specialists" / "code.yaml").write_text(
+            yaml.dump(
+                {
+                    "specialist": {"name": "code", "training": {"lora_rank": 32}},
+                }
+            )
+        )
+        profile = tmp_path / "p.yaml"
+        profile.write_text(yaml.dump({"training": {"iterations": 2000}}))
+        effective = ConfigLoader(tmp_path, run_profile=profile).get_effective_config("code")
+        cfg = TrainingConfig.from_effective(effective)
         assert cfg.batch_size == 4
-        assert cfg.lora_rank == 32
-        assert cfg.iters == 2000
+        assert cfg.lora_rank == 32  # specialist layer
+        assert cfg.iters == 2000  # run-profile layer, via the `iterations` key
+
+    def test_from_effective_defaults_when_training_block_absent(self):
+        assert TrainingConfig.from_effective({}) == TrainingConfig()
