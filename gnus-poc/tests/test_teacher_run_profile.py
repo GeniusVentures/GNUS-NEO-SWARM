@@ -418,3 +418,140 @@ def test_cache_only_blocks_through_the_cascade_path_too(tmp_path):
     with pytest.raises(TeacherConfigError, match="All teachers failed"):
         client.generate_with_cascade([{"role": "user", "content": "q"}], domain="qa_technical")
     assert backend.logprobs_calls == 0 and client.call_count == 0 and client.total_cost == 0.0
+
+
+# -- security review (phase 4.1): money gate and credential handling -------------------
+
+
+def test_a_billed_call_without_usage_is_charged_the_max_and_never_retried(tmp_path, monkeypatch):
+    """SEC-W-1: a provider route that omits `usage` used to raise inside the
+    retry loop — three billed calls, zero recorded. Now: exactly one call, the
+    ledger grows by the worst-case estimate, and the error is non-retryable."""
+    monkeypatch.setenv("LITELLM_API_KEY", "sk-test")
+
+    class _NoUsage(_Backend):
+        def __init__(self):
+            super().__init__(listed=[])
+            self.calls = 0
+
+        def generate(self, messages, max_tokens, temperature, **kwargs):
+            self.calls += 1
+            return {"content": "x", "prompt_tokens": None, "completion_tokens": None, "raw_response": None}
+
+    backend = _NoUsage()
+    client = _client(tmp_path, backend=backend)
+    with pytest.raises(TeacherConfigError, match="no usable token usage.*not retrying"):
+        client.generate("glm-5.4", [{"role": "user", "content": "q"}], max_tokens=100)
+    assert backend.calls == 1
+    expected = (100 * 1.10) / 1_000_000  # 0 prompt tokens, max_tokens completion
+    assert client.total_cost == pytest.approx(expected)
+    assert json.loads((tmp_path / "artifacts" / ".budget_state.json").read_text())["cumulative_cost_usd"] > 0
+
+
+@pytest.mark.parametrize("bad", [-1, 1.5, True, "7"])
+def test_malformed_token_counts_are_refused_not_counted_as_zero(tmp_path, monkeypatch, bad):
+    monkeypatch.setenv("LITELLM_API_KEY", "sk-test")
+
+    class _Bad(_Backend):
+        def __init__(self):
+            super().__init__(listed=[])
+
+        def generate(self, messages, max_tokens, temperature, **kwargs):
+            return {"content": "x", "prompt_tokens": bad, "completion_tokens": 1, "raw_response": None}
+
+    client = _client(tmp_path, backend=_Bad())
+    with pytest.raises(TeacherConfigError, match="prompt_tokens is"):
+        client.generate("glm-5.4", [{"role": "user", "content": "q"}], max_tokens=10)
+
+
+def test_cost_is_ledgered_at_the_moment_the_call_returns(tmp_path, monkeypatch):
+    """Accounting lives inside _call_api's success branch, so nothing sits
+    between a billed call and its ledger entry."""
+    monkeypatch.setenv("LITELLM_API_KEY", "sk-test")
+    backend = _costly_backend(cost_per_call=0.0005)
+    client = _client(tmp_path, backend=backend)
+    client.generate("glm-5.4", [{"role": "user", "content": "q"}])
+    assert client.call_count == 1
+    logged = [json.loads(line) for line in (tmp_path / "artifacts" / "api_cost.jsonl").read_text().splitlines()]
+    assert len(logged) == 1
+    assert logged[0]["cumulative_cost_usd"] == pytest.approx(client.total_cost, abs=1e-6)  # log stores 6 dp
+    assert logged[0]["cost_usd"] == pytest.approx(client.total_cost, abs=1e-6)
+
+
+def test_retry_path_error_log_is_scrubbed_of_the_api_key(tmp_path, monkeypatch):
+    """SEC-W-4: api_errors.jsonl used to receive raw exception text."""
+    secret = "sk-live-SECRET-DO-NOT-LOG-0123456789"
+    monkeypatch.setenv("LITELLM_API_KEY", secret)
+
+    class _Flaky(_Backend):
+        def __init__(self):
+            super().__init__(listed=[])
+            self.n = 0
+
+        def generate(self, messages, max_tokens, temperature, **kwargs):
+            self.n += 1
+            if self.n < 3:
+                raise RuntimeError(f"503 from upstream; key={secret}")  # retryable
+            return {"content": "x" * 300, "prompt_tokens": 10, "completion_tokens": 5, "raw_response": None}
+
+    config = {**CONFIG, "teacher": {**CONFIG["teacher"], "backoff_base_seconds": 0.0, "max_retries": 3}}
+    client = _client(tmp_path, config=config, backend=_Flaky())
+    client.generate("glm-5.4", [{"role": "user", "content": "q"}])
+    log = (tmp_path / "artifacts" / "api_errors.jsonl").read_text()
+    assert "503 from upstream" in log and secret not in log and "<redacted>" in log
+
+
+def test_provider_mapping_probe_never_forwards_the_key_on_redirect(tmp_path, monkeypatch):
+    """SEC-W-2: urllib re-sends Authorization on 3xx. The probe must refuse the
+    redirect so the key never reaches the target — proven on a real socket."""
+    import http.server
+    import threading
+
+    from distill.backends.openai_backend import OpenAIBackend
+
+    received = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"data": []}')
+
+        def log_message(self, *a):
+            pass
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+    redirector = http.server.HTTPServer(
+        ("127.0.0.1", 0),
+        type(
+            "R",
+            (http.server.BaseHTTPRequestHandler,),
+            {
+                "do_GET": lambda self: (
+                    self.send_response(302),
+                    self.send_header("Location", f"http://127.0.0.1:{target.server_port}/model/info"),
+                    self.end_headers(),
+                ),
+                "log_message": lambda self, *a: None,
+            },
+        ),
+    )
+    for srv in (target, redirector):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        secret = "sk-live-REDIRECT-SECRET-0123456789"
+        backend = OpenAIBackend(
+            endpoint_config={"url": f"http://127.0.0.1:{redirector.server_port}", "apiType": "openai"},
+            model_id="m",
+            api_key=secret,
+        )
+        with pytest.raises(Exception) as excinfo:
+            backend.provider_mapping()
+        assert "redirect refused" in str(excinfo.value)
+        assert received == []  # the key never arrived anywhere but the configured endpoint
+    finally:
+        for srv in (target, redirector):
+            srv.shutdown()
+            srv.server_close()
