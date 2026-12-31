@@ -226,11 +226,17 @@ def test_resolve_run_refuses_an_unknown_backend_before_any_teacher_exists(tmp_pa
 
 
 def test_resolve_run_refuses_an_unavailable_backend_before_any_teacher_exists(tmp_path, monkeypatch):
+    """Platform-independent: the real ``mlx`` backend is forced unavailable, so
+    the gate is exercised identically on WSL and on Apple Silicon."""
     from distill import synthetic
-    from training.backends import TrainingBackendUnavailableError
+    from training.backends.mlx import MlxTrainingBackend, TrainingBackendUnavailableError
 
+    def refuse(self):
+        raise TrainingBackendUnavailableError("training backend 'mlx' forced unavailable for test")
+
+    monkeypatch.setattr(MlxTrainingBackend, "check_available", refuse)
     root = _minimal_root(tmp_path)
-    profile = _profile(tmp_path, backend="mlx")  # real registry entry; unavailable off Apple Silicon
+    profile = _profile(tmp_path, backend="mlx")
     constructed = []
     monkeypatch.setattr(synthetic.TeacherClient, "__init__", lambda self, *a, **k: constructed.append(self), None)
     with pytest.raises(TrainingBackendUnavailableError, match="mlx"):
