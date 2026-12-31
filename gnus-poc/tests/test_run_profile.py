@@ -316,10 +316,23 @@ def test_preflight_rejects_teachers_the_endpoint_does_not_list(root, tmp_path, r
 
     def describe_models(self, names):
         seen.append(names)
-        return {"glm-5.4": {"model_id": "glm-5.4", "endpoint": "litellm", "listed": False, "provider_model": None}}
+        return {
+            "glm-5.4": {
+                "model_id": "glm-5.4",
+                "endpoint": "litellm",
+                "listed": False,
+                "provider_model": None,
+                "detail": None,
+            }
+        }
 
     monkeypatch.setattr(teacher_module.TeacherClient, "describe_models", describe_models)
     monkeypatch.setattr(teacher_module.TeacherClient, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(teacher_module.TeacherClient, "cascade_enabled", property(lambda self: False), raising=False)
+    monkeypatch.setattr(teacher_module.TeacherClient, "cache_only", property(lambda self: False), raising=False)
+    monkeypatch.setattr(teacher_module.TeacherClient, "budget_cap", property(lambda self: 5.0), raising=False)
+    monkeypatch.setattr(teacher_module.TeacherClient, "total_cost", property(lambda self: 0.0), raising=False)
+    monkeypatch.setattr(teacher_module.TeacherClient, "budget_exhausted", lambda self: False, raising=False)
     record = run_preflight(root, "qa_technical", _d1_like(root, tmp_path), fetch_profile=_small_student)
     assert seen == [["glm-5.4"]]
     assert record["teachers"]["endpoint_check"] == "done"
@@ -330,16 +343,28 @@ def test_preflight_is_ready_when_every_check_passes(root, tmp_path, ready_backen
     from distill import teacher as teacher_module
 
     monkeypatch.setattr(teacher_module.TeacherClient, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(teacher_module.TeacherClient, "cascade_enabled", property(lambda self: False), raising=False)
+    monkeypatch.setattr(teacher_module.TeacherClient, "cache_only", property(lambda self: False), raising=False)
+    monkeypatch.setattr(teacher_module.TeacherClient, "budget_cap", property(lambda self: 5.0), raising=False)
+    monkeypatch.setattr(teacher_module.TeacherClient, "total_cost", property(lambda self: 0.0), raising=False)
+    monkeypatch.setattr(teacher_module.TeacherClient, "budget_exhausted", lambda self: False, raising=False)
     monkeypatch.setattr(
         teacher_module.TeacherClient,
         "describe_models",
         lambda self, names: {
-            "glm-5.4": {"model_id": "glm-5.4", "endpoint": "litellm", "listed": True, "provider_model": "zai/glm-5.4"}
+            "glm-5.4": {
+                "model_id": "glm-5.4",
+                "endpoint": "litellm",
+                "listed": True,
+                "provider_model": "zai/glm-5.4",
+                "detail": None,
+            }
         },
     )
     record = run_preflight(root, "qa_technical", _d1_like(root, tmp_path), fetch_profile=_small_student)
     assert record["teachers"]["models"]["glm-5.4"]["provider_model"] == "zai/glm-5.4"
     assert record["teachers"]["spent_usd"] == 0.0
+    assert record["teachers"]["cascade"] is False and record["teachers"]["budget_exhausted"] is False
     assert record["errors"] == [] and record["ready"] is True
 
 
@@ -350,7 +375,85 @@ def test_preflight_fails_when_the_shared_budget_is_already_spent(root, tmp_path,
         root, "qa_technical", _d1_like(root, tmp_path), verify_endpoint=False, fetch_profile=_small_student
     )
     assert record["teachers"]["spent_usd"] == 5.0
+    assert record["teachers"]["budget_exhausted"] is True
     assert any("already spent" in e for e in record["errors"])
+
+
+def test_preflight_fails_closed_on_a_corrupt_ledger(root, tmp_path, ready_backend):
+    """A corrupt ledger must never read as zero spend (that would re-open the cap)."""
+    (root / "artifacts").mkdir()
+    (root / "artifacts" / ".budget_state.json").write_text("{not json")
+    record = run_preflight(
+        root, "qa_technical", _d1_like(root, tmp_path), verify_endpoint=False, fetch_profile=_small_student
+    )
+    assert record["teachers"]["spent_usd"] is None
+    assert any("ledger" in e and "unreadable" in e for e in record["errors"])
+    assert record["ready"] is False
+
+
+def test_preflight_offline_does_not_need_an_api_key(root, tmp_path, ready_backend, monkeypatch):
+    monkeypatch.delenv("LITELLM_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    record = run_preflight(
+        root, "qa_technical", _d1_like(root, tmp_path), verify_endpoint=False, fetch_profile=_small_student
+    )
+    assert record["teachers"]["spent_usd"] == 0.0
+    assert record["errors"] == ["teachers: unverified (--offline); run again with the endpoint reachable"]
+
+
+def test_preflight_turns_an_endpoint_outage_into_a_record_not_a_traceback(root, tmp_path, ready_backend, monkeypatch):
+    """LiteLLM down / key refused is the common failure; it must come back as
+    ready=false with the reason, not an exception."""
+    from distill import teacher as teacher_module
+
+    def describe_models(self, names):
+        return {
+            "glm-5.4": {
+                "model_id": "glm-5.4",
+                "endpoint": "litellm",
+                "listed": None,
+                "provider_model": None,
+                "detail": "APIConnectionError: Connection error.",
+            }
+        }
+
+    monkeypatch.setattr(teacher_module.TeacherClient, "__init__", lambda self, *a, **k: None)
+    for name, value in (("cascade_enabled", False), ("cache_only", False), ("budget_cap", 5.0), ("total_cost", 0.0)):
+        monkeypatch.setattr(teacher_module.TeacherClient, name, property(lambda self, v=value: v), raising=False)
+    monkeypatch.setattr(teacher_module.TeacherClient, "budget_exhausted", lambda self: False, raising=False)
+    monkeypatch.setattr(teacher_module.TeacherClient, "describe_models", describe_models)
+    record = run_preflight(root, "qa_technical", _d1_like(root, tmp_path), fetch_profile=_small_student)
+    assert record["ready"] is False
+    assert record["teachers"]["models"]["glm-5.4"]["listed"] is None
+    assert any("could not be verified" in e and "APIConnectionError" in e for e in record["errors"])
+
+
+def test_preflight_record_never_contains_the_key_value(root, tmp_path, ready_backend, monkeypatch):
+    """Real TeacherClient + a backend whose SDK error echoes the Authorization
+    header: the record must carry the reason but never the secret."""
+    from distill import teacher as teacher_module
+
+    secret = "sk-live-SECRET-DO-NOT-LOG-0123456789"
+    monkeypatch.setenv("LITELLM_API_KEY", secret)
+
+    class _EchoingBackend:
+        backend_type = "openai"
+
+        def list_models(self):
+            raise ConnectionRefusedError(f"refused; Authorization: Bearer {secret}")
+
+    real_init = teacher_module.TeacherClient.__init__
+
+    def init_with_fake_backend(self, *a, **k):
+        real_init(self, *a, **k)
+        self._backends["litellm"] = _EchoingBackend()
+
+    monkeypatch.setattr(teacher_module.TeacherClient, "__init__", init_with_fake_backend)
+    record = run_preflight(root, "qa_technical", _d1_like(root, tmp_path), fetch_profile=_small_student)
+    assert record["ready"] is False
+    assert secret not in json.dumps(record)
+    detail = record["teachers"]["models"]["glm-5.4"]["detail"]
+    assert "ConnectionRefusedError" in detail and "<redacted>" in detail
 
 
 def test_unknown_backend_is_reported_as_unknown_not_unavailable(root, tmp_path):

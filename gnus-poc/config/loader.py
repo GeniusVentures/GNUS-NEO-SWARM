@@ -89,7 +89,7 @@ class ConfigLoader:
         schema validation.
         """
         specialists_list = self._global_config.get("pipeline", {}).get("specialists", [])
-        narrowed = self._run_profile.get("pipeline", {}).get("specialists")
+        narrowed = (self._run_profile.get("pipeline") or {}).get("specialists")
         if narrowed is not None:
             specialists_list = narrowed
         if niche not in specialists_list:

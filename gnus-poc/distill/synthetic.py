@@ -7,10 +7,14 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from config.loader import ConfigLoader
+from config.loader import ConfigLoader, ConfigValidationError
 from distill.cascade import _DOMAIN_MAP
 from distill.teacher import TeacherClient
 from distill.teacher_errors import SyntheticDataError
+from training.backends import TrainingBackendError, prepare_backend
+
+__all__ = ["SyntheticDataGenerator", "resolve_run", "specialist_prompt", "synthetic_output_path",
+           "TrainingBackendError", "ConfigValidationError"]
 
 
 QUALITY_MIN_CHARS = 200
@@ -136,6 +140,44 @@ class SyntheticDataGenerator:
                 f.write(json.dumps(sample) + "\n")
 
 
+def resolve_run(project_root: Path, niche: str, run_profile: Optional[Path] = None) -> dict:
+    """Resolve the effective settings for *niche* and gate them before any paid call.
+
+    The one entry point every generating stage shares (CLI today; the runner's
+    synthetic stage once it passes ``--profile``). Order matters: config
+    errors, then the trainer, then the teacher roster — nothing here contacts
+    a provider, and nothing paid may run until all three pass.
+
+    Raises:
+        ConfigValidationError: Bad or missing settings.
+        TrainingBackendError: Unknown or unavailable ``training.backend``.
+    """
+    cfg = ConfigLoader(project_root, run_profile=run_profile).get_effective_config(niche)
+    backend_name = cfg.get("training", {}).get("backend")
+    if backend_name is None:
+        raise ConfigValidationError(
+            "training.backend", "not set; the run cannot pick a trainer before generating"
+        )
+    prepare_backend(backend_name)
+    return cfg
+
+
+def specialist_prompt(cfg: dict, niche: str) -> str:
+    """Return the specialist's system prompt from the effective config.
+
+    ``ConfigLoader`` surfaces ``specialist.system_prompt`` under the
+    ``specialist`` key; a bare top-level ``system_prompt`` never existed.
+    """
+    return cfg.get("specialist", {}).get("system_prompt") or f"You are a {niche} specialist."
+
+
+def synthetic_output_path(project_root: Path, cfg: dict, niche: str) -> Path:
+    """Where this run's synthetic samples go: under the profile's artifact root
+    when it sets one, so a run never overwrites another run's output."""
+    artifacts_dir = cfg.get("paths", {}).get("artifacts_dir", "artifacts")
+    return project_root / artifacts_dir / "synthetic" / f"{niche}.jsonl"
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate synthetic data for a specialist niche")
     parser.add_argument("--niche", required=True, help="Specialist niche name")
@@ -148,13 +190,12 @@ if __name__ == "__main__":
 
     project_root = Path(__file__).resolve().parent.parent
     run_profile = Path(args.profile) if args.profile else None
-    loader = ConfigLoader(project_root, run_profile=run_profile)
-    cfg = loader.get_effective_config(args.niche)
-    system_prompt = cfg.get("system_prompt", f"You are a {args.niche} specialist.")
-    user_prompts = cfg.get("synthetic_prompts", [f"Explain {args.niche} concepts in detail."])
-    # The run profile decides between the Fast-first cascade and one named teacher.
-    use_cascade = bool(cfg.get("teacher", {}).get("cascade", True))
+    cfg = resolve_run(project_root, args.niche, run_profile)
+    system_prompt = specialist_prompt(cfg, args.niche)
+    user_prompts = cfg.get("specialist", {}).get(
+        "synthetic_prompts", [f"Explain {args.niche} concepts in detail."]
+    )
     client = TeacherClient(project_root, config=cfg)
-    generator = SyntheticDataGenerator(client, project_root, use_cascade=use_cascade)
+    generator = SyntheticDataGenerator(client, project_root, use_cascade=client.cascade_enabled)
     samples = generator.generate_for_niche(args.niche, system_prompt, user_prompts)
-    generator.save_to_jsonl(samples, project_root / "artifacts" / "synthetic" / f"{args.niche}.jsonl")
+    generator.save_to_jsonl(samples, synthetic_output_path(project_root, cfg, args.niche))

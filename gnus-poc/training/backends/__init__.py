@@ -36,10 +36,13 @@ __all__ = [
     "unregister_training_backend",
 ]
 
-#: registry name -> "module:attribute" of the TrainingBackend subclass.
-_BACKENDS: Dict[str, str] = {
+#: registry name -> TrainingBackend subclass, either the class itself or a
+#: "module:attribute" string that is imported only when the backend is selected.
+_BACKENDS: Dict[str, Union[str, type]] = {
     "mlx": "training.backends.mlx:MlxTrainingBackend",
 }
+#: Names that ship with the pipeline; tests may add and remove their own only.
+_BUILTIN_BACKENDS = frozenset(_BACKENDS)
 
 
 def known_backend_names() -> Tuple[str, ...]:
@@ -52,19 +55,19 @@ def register_training_backend(name: str, target: Union[str, type]) -> None:
 
     Args:
         name: Value for ``training.backend``.
-        target: Either the class or a ``"module:attribute"`` string that is
-            imported only when the backend is selected.
+        target: Either the class (kept as-is, so a test's local adapter works)
+            or a ``"module:attribute"`` string imported lazily.
     Raises:
         ValueError: If *name* is already registered.
     """
     if name in _BACKENDS:
         raise ValueError(f"training backend '{name}' is already registered")
-    _BACKENDS[name] = target if isinstance(target, str) else f"{target.__module__}:{target.__qualname__}"
+    _BACKENDS[name] = target
 
 
 def unregister_training_backend(name: str) -> None:
     """Remove a backend added by :func:`register_training_backend`."""
-    if name in ("mlx",):
+    if name in _BUILTIN_BACKENDS:
         raise ValueError(f"training backend '{name}' is built in and cannot be removed")
     _BACKENDS.pop(name, None)
 
@@ -84,16 +87,22 @@ def resolve_training_backend(name: str) -> TrainingBackend:
         raise UnknownTrainingBackendError(
             f"Unknown training backend '{name}'. Known backends: {', '.join(known_backend_names())}"
         )
-    module_name, _, attribute = target.partition(":")
+    if isinstance(target, str):
+        module_name, _, attribute = target.partition(":")
+        try:
+            backend_cls = getattr(importlib.import_module(module_name), attribute)
+        except Exception as exc:  # ImportError or any constructor failure
+            raise TrainingBackendUnavailableError(
+                f"Training backend '{name}' could not be loaded from '{target}': {exc}"
+            ) from exc
+    else:
+        backend_cls = target
     try:
-        backend_cls = getattr(importlib.import_module(module_name), attribute)
         return backend_cls()
     except TrainingBackendUnavailableError:
         raise
-    except Exception as exc:  # ImportError or any constructor failure
-        raise TrainingBackendUnavailableError(
-            f"Training backend '{name}' could not be loaded from '{target}': {exc}"
-        ) from exc
+    except Exception as exc:
+        raise TrainingBackendUnavailableError(f"Training backend '{name}' could not be instantiated: {exc}") from exc
 
 
 def prepare_backend(name: str) -> TrainingBackend:

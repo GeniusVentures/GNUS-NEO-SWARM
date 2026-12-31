@@ -1,10 +1,7 @@
 """TrainingConfig — single source of truth for all LoRA hyperparameters."""
 
-from dataclasses import dataclass, field, asdict
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Optional
-
-import yaml
 
 
 @dataclass
@@ -59,38 +56,33 @@ class TrainingConfig:
         }
 
     @classmethod
-    def from_yaml(cls, yaml_path: Path, specialist: Optional[str] = None) -> "TrainingConfig":
-        with yaml_path.open() as f:
-            cfg_data = yaml.safe_load(f)
+    def from_effective(cls, effective: dict) -> "TrainingConfig":
+        """Build from the ``training`` block of an effective (run-profile
+        resolved) config — the one producer of training hyperparameters.
 
-        defaults = cfg_data.get("pipeline", cfg_data).get("training",
-                   cfg_data.get("training", {}))
-
-        if specialist:
-            spec_cfg = yaml_path.parent / "specialists" / f"{specialist}.yaml"
-            if spec_cfg.exists():
-                with spec_cfg.open() as f:
-                    spec_data = yaml.safe_load(f)
-                spec_training = spec_data.get("training", {})
-                defaults = {**defaults, **spec_training}
-
+        ``ConfigLoader.get_effective_config`` has already applied the
+        specialist and run-profile layers and validated the result, so this
+        only maps keys; ``pipeline.yaml`` says ``iterations`` where the
+        trainer says ``iters``.
+        """
+        t = effective.get("training", {})
         return cls(
-            batch_size=defaults.get("batch_size", 4),
-            iters=defaults.get("iterations", defaults.get("iters", 1000)),
-            val_batches=defaults.get("val_batches", 25),
-            learning_rate=defaults.get("learning_rate", 1e-5),
-            steps_per_report=defaults.get("steps_per_report", 50),
-            steps_per_eval=defaults.get("steps_per_eval", 200),
-            save_every=defaults.get("save_every", 200),
-            num_layers=defaults.get("num_layers", 16),
-            grad_checkpoint=defaults.get("grad_checkpoint", True),
-            grad_accumulation_steps=defaults.get("grad_accumulation_steps", 1),
-            mask_prompt=defaults.get("mask_prompt", False),
-            seed=defaults.get("seed", 42),
-            lora_rank=defaults.get("lora_rank", 16),
-            lora_dropout=defaults.get("lora_dropout", 0.05),
-            lora_scale=defaults.get("lora_scale", 20.0),
-            use_qlora=defaults.get("use_qlora", True),
-            fine_tune_type=defaults.get("fine_tune_type", "lora"),
-            optimizer=defaults.get("optimizer", "adamw"),
+            batch_size=t.get("batch_size", 4),
+            iters=t.get("iterations", t.get("iters", 1000)),
+            val_batches=t.get("val_batches", 25),
+            learning_rate=t.get("learning_rate", 1e-5),
+            steps_per_report=t.get("steps_per_report", 50),
+            steps_per_eval=t.get("steps_per_eval", 200),
+            save_every=t.get("save_every", 200),
+            num_layers=t.get("num_layers", 16),
+            grad_checkpoint=t.get("grad_checkpoint", True),
+            grad_accumulation_steps=t.get("grad_accumulation_steps", 1),
+            mask_prompt=t.get("mask_prompt", False),
+            seed=t.get("seed", 42),
+            lora_rank=t.get("lora_rank", 16),
+            lora_dropout=t.get("lora_dropout", 0.05),
+            lora_scale=t.get("lora_scale", 20.0),
+            use_qlora=t.get("use_qlora", True),
+            fine_tune_type=t.get("fine_tune_type", "lora"),
+            optimizer=t.get("optimizer", "adamw"),
         )

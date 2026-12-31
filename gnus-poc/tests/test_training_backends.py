@@ -225,8 +225,33 @@ def test_outcome_without_losses_is_rejected(tmp_path):
 def test_outcome_with_non_finite_loss_is_rejected(tmp_path, bad):
     adapter = tmp_path / "adapters.safetensors"
     adapter.write_bytes(b"x")
-    outcome = TrainingOutcome("n", "b", adapter, adapter, [{"iteration": 3, "val_loss": bad}])
+    outcome = TrainingOutcome(
+        "n", "b", adapter, adapter, [{"iteration": 3, "train_loss": 1.0, "val_loss": bad}], final_val_loss=bad
+    )
+    # a non-finite val_loss is "no validation loss": rejected before the per-point scan
+    with pytest.raises(TrainingBackendError, match="no validation loss"):
+        outcome.validate()
+    # with a finite final value, the offending point itself is still named
+    outcome = TrainingOutcome(
+        "n",
+        "b",
+        adapter,
+        adapter,
+        [{"iteration": 3, "train_loss": 1.0, "val_loss": bad}, {"iteration": 4, "val_loss": 1.0}],
+        final_val_loss=1.0,
+    )
     with pytest.raises(TrainingBackendError, match="non-finite val_loss at iteration 3"):
+        outcome.validate()
+
+
+def test_outcome_without_any_validation_loss_is_rejected(tmp_path):
+    """mlx-lm silently trains without validation on an empty valid set; that run
+    is not evidence (Architecture §5: a missing measurement cannot pass)."""
+    adapter = tmp_path / "adapters.safetensors"
+    adapter.write_bytes(b"x")
+    outcome = TrainingOutcome("n", "b", adapter, adapter, [{"iteration": 3, "train_loss": 1.0}])
+    assert outcome.final_val_loss == float("inf")
+    with pytest.raises(TrainingBackendError, match="no validation loss"):
         outcome.validate()
 
 
@@ -291,12 +316,14 @@ def test_resume_without_lineage_record_is_refused(tmp_path):
 @pytest.mark.parametrize(
     "record,expected",
     [
-        ({"backend": "mlx", "base_model": "org/other"}, "base_model"),
-        ({"backend": "mlx", "base_model": "org/student"}, None),
-        ({"backend": "other", "base_model": "org/student"}, "backend"),
+        ({"backend": "mlx", "base_model": "org/other", "base_revision": "0" * 40}, "base_model"),
+        ({"backend": "mlx", "base_model": "org/student", "base_revision": "1" * 40}, "base_revision"),
+        ({"backend": "mlx", "base_model": "org/student"}, "base_revision"),  # pre-pinning run
+        ({"backend": "other", "base_model": "org/student", "base_revision": "0" * 40}, "backend"),
+        ({"backend": "mlx", "base_model": "org/student", "base_revision": "0" * 40}, None),
     ],
 )
-def test_resume_checks_student_and_backend_lineage(tmp_path, record, expected):
+def test_resume_checks_student_revision_and_backend_lineage(tmp_path, record, expected):
     spec = _spec(tmp_path, resume_from=tmp_path / "prior")
     spec.resume_from.mkdir()
     (spec.resume_from / "adapters.safetensors").write_bytes(b"a")
@@ -308,6 +335,20 @@ def test_resume_checks_student_and_backend_lineage(tmp_path, record, expected):
     else:
         with pytest.raises(TrainingBackendError, match=expected):
             MlxTrainingBackend().resume(spec)
+
+
+@pytest.mark.parametrize("revision", [None, "", "main", "0" * 39, "z" * 40])
+def test_training_spec_refuses_an_unpinned_student(tmp_path, revision):
+    """The pin rule has one home (``is_commit_hash``) and the spec enforces it."""
+    with pytest.raises(TrainingBackendError, match="not a commit hash"):
+        TrainingSpec(
+            niche="n",
+            base_model="org/student",
+            base_revision=revision,
+            data_dir=tmp_path,
+            adapter_dir=tmp_path / "a",
+            hyperparameters=TrainingConfig(),
+        )
 
 
 # -- MLX backend against a fake mlx_lm with the 0.32.2 API shape ------------------
@@ -357,6 +398,7 @@ class _FakeMlxLm:
         (adapter_dir / "adapters.safetensors").write_bytes(b"adapter")
 
     def _save(self, dst, src, model, tokenizer, config, donate_model=False):
+        self.saved.append(("save", str(src)))
         Path(dst).mkdir(parents=True, exist_ok=True)
         (Path(dst) / "config.json").write_text(json.dumps(config))
 
@@ -366,6 +408,10 @@ def fake_mlx(monkeypatch):
     fake = _FakeMlxLm()
     monkeypatch.setitem(sys.modules, "mlx_lm", fake)
     monkeypatch.setattr("training.backends.mlx.MlxTrainingBackend.check_available", lambda self: None)
+    # merge() resolves the pinned snapshot through huggingface_hub; stand it in.
+    hub = types.ModuleType("huggingface_hub")
+    hub.snapshot_download = lambda repo, revision=None, local_files_only=False: f"/cache/{repo}@{revision}"
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
     return fake
 
 
@@ -388,21 +434,26 @@ def test_mlx_resume_reloads_adapter_weights_only(fake_mlx, tmp_path):
     prior = tmp_path / "prior"
     prior.mkdir()
     (prior / "adapters.safetensors").write_bytes(b"a")
-    (prior / METADATA_FILE).write_text(json.dumps({"backend": "mlx", "base_model": "org/student"}))
+    (prior / METADATA_FILE).write_text(
+        json.dumps({"backend": "mlx", "base_model": "org/student", "base_revision": "0" * 40})
+    )
     spec = _spec(tmp_path / "resumed", resume_from=prior)
     outcome = MlxTrainingBackend().resume(spec)
     assert fake_mlx.train_calls[-1].resume_adapter_file == str(prior / "adapters.safetensors")
     assert outcome.resumed is True and outcome.optimizer_state_restored is False
 
 
-def test_mlx_merge_fuses_adapter_into_a_copy(fake_mlx, tmp_path):
+def test_mlx_merge_fuses_adapter_into_a_copy_from_the_pinned_snapshot(fake_mlx, tmp_path):
+    """``utils.save`` would re-resolve the repo to its default branch; the
+    backend hands it the pinned snapshot so every package file is one revision."""
     spec = _spec(tmp_path)
     MlxTrainingBackend().train(spec)
     merged = MlxTrainingBackend().merge(spec, tmp_path / "merged")
     assert merged == tmp_path / "merged" and (merged / "config.json").exists()
     assert fake_mlx.loads[-1][1] == str(spec.adapter_dir)
     assert (spec.adapter_dir / "adapters.safetensors").exists()  # source preserved
-    assert fake_mlx.saved  # LoRA layers were fused
+    assert fake_mlx.saved[-1] == ("save", f"/cache/org/student@{'0' * 40}")
+    assert any(kind == "update" for kind, _ in fake_mlx.saved)  # LoRA layers were fused
 
 
 def test_mlx_train_refuses_missing_frozen_splits(fake_mlx, tmp_path):
@@ -410,3 +461,44 @@ def test_mlx_train_refuses_missing_frozen_splits(fake_mlx, tmp_path):
     (spec.data_dir / "valid.jsonl").unlink()
     with pytest.raises(TrainingBackendError, match="valid.jsonl"):
         MlxTrainingBackend().train(spec)
+
+
+def test_mlx_train_refuses_an_empty_validation_split(fake_mlx, tmp_path):
+    """mlx-lm trains without validation on an empty valid set; refuse instead of
+    producing a run with no validation evidence."""
+    spec = _spec(tmp_path)
+    (spec.data_dir / "valid.jsonl").write_text("\n")
+    with pytest.raises(TrainingBackendError, match="empty; a frozen validation split"):
+        MlxTrainingBackend().train(spec)
+    assert fake_mlx.train_calls == []
+
+
+def test_mlx_train_seeds_numpy_like_lora_run(fake_mlx, tmp_path, monkeypatch):
+    seeded = []
+    real_np = types.SimpleNamespace(random=types.SimpleNamespace(seed=seeded.append))
+    monkeypatch.setitem(sys.modules, "numpy", real_np)
+    spec = _spec(tmp_path)
+    MlxTrainingBackend().train(spec)
+    assert seeded == [spec.hyperparameters.seed]
+
+
+def test_mlx_refuses_mlx_lm_older_than_the_api_it_was_written_against(monkeypatch):
+    monkeypatch.setattr("training.backends.mlx.platform.system", lambda: "Darwin")
+    monkeypatch.setattr("training.backends.mlx.platform.machine", lambda: "arm64")
+    fake_core = types.SimpleNamespace(metal=types.SimpleNamespace(is_available=lambda: True))
+    monkeypatch.setattr("training.backends.mlx.importlib.import_module", lambda _n: fake_core)
+    backend = MlxTrainingBackend()
+    monkeypatch.setattr(MlxTrainingBackend, "version", property(lambda self: "0.31.9"))
+    with pytest.raises(TrainingBackendUnavailableError, match="needs mlx-lm >= 0.32.0.*found 0.31.9"):
+        backend.check_available()
+    monkeypatch.setattr(MlxTrainingBackend, "version", property(lambda self: "0.32.2"))
+    backend.check_available()  # passes at the written-against version
+
+
+@pytest.mark.parametrize(
+    "text,expected", [("0.32.2", (0, 32, 2)), ("1.0", (1, 0)), ("0.32.0rc1", (0, 32, 0)), ("x", ())]
+)
+def test_parse_version(text, expected):
+    from training.backends.mlx import _parse_version
+
+    assert _parse_version(text) == expected

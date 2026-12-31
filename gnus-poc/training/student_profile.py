@@ -24,6 +24,18 @@ TYPICAL_BPW = (2.7, 3.3)
 CEILING_BPW = 4.0
 BF16_BYTES_PER_PARAMETER = 2
 
+_HEX_DIGITS = frozenset("0123456789abcdef")
+
+
+def is_commit_hash(revision: str) -> bool:
+    """``True`` when *revision* is a full 40-hex-digit Git commit hash.
+
+    The one home of the pinning rule: the student profile lookup, the
+    ``TrainingSpec`` and every backend refuse anything else (a branch name
+    moves; a delivery run must be reproducible).
+    """
+    return isinstance(revision, str) and len(revision) == 40 and set(revision.lower()) <= _HEX_DIGITS
+
 
 @dataclass(frozen=True)
 class StudentProfile:
@@ -74,7 +86,7 @@ def fetch_student_profile(
             safetensors parameter count, or the config lacks the shape keys.
         KeyError/URLError: Propagated from the Hub lookup.
     """
-    if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision.lower()):
+    if not is_commit_hash(revision):
         raise ValueError(f"student revision {revision!r} is not a commit hash; pin the student to one")
     info = get_json(f"{HUGGINGFACE_API}/{repo_id}/revision/{revision}")
     parameters = (info.get("safetensors") or {}).get("total")
@@ -97,6 +109,21 @@ def fetch_student_profile(
         tie_word_embeddings=tied,
         model_type=str(config.get("model_type", "unknown")),
     )
+
+
+def package_fit(estimate: Dict[str, Dict[str, float]], max_package_mb: float) -> Dict[str, bool]:
+    """Decide whether an estimated package meets the size limit.
+
+    ``size_ok``: the package fits even at the encoding ceiling with every
+    matrix quantized. ``requires_quantized_embeddings``: it fits only if the
+    embeddings are quantized too (keeping them bf16 would exceed the limit).
+    """
+    fits_all = estimate["all_matrices_quantized"]["ceiling_mb"] <= max_package_mb
+    fits_bf16_embeddings = estimate["embeddings_unquantized"]["ceiling_mb"] <= max_package_mb
+    return {
+        "size_ok": fits_all,
+        "requires_quantized_embeddings": fits_all and not fits_bf16_embeddings,
+    }
 
 
 def _megabytes(bpw: float, parameters: int) -> float:

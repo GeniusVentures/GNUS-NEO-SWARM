@@ -36,6 +36,46 @@ NON_RETRYABLE_EXCEPTIONS = (
 
 _SUPPORTED_API_TYPES = ("openai", "anthropic")
 
+#: Shared cumulative-spend ledger. One file for every run and profile; the
+#: teacher client is its only reader and writer.
+BUDGET_STATE_FILE = "artifacts/.budget_state.json"
+DEFAULT_BUDGET_CAP_USD = 5.0
+
+
+def read_budget_state(project_root: Path) -> dict:
+    """Read the shared spend ledger. Fails closed.
+
+    The only reader of ``artifacts/.budget_state.json``. A missing file is a
+    fresh ledger; a corrupt one is an error, never a reset to zero — silently
+    forgetting recorded spend would re-open the cap this ledger exists to hold.
+
+    Returns:
+        ``{"cumulative_cost_usd": float, "version": int}``.
+    """
+    path = Path(project_root) / BUDGET_STATE_FILE
+    if not path.exists():
+        return {"cumulative_cost_usd": 0.0, "version": 1}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        spent = float(data["cumulative_cost_usd"])
+        version = int(data.get("version", 1))
+    except (json.JSONDecodeError, ValueError, TypeError, KeyError, OSError) as exc:
+        raise TeacherConfigError(
+            f"Shared budget ledger {path} is unreadable ({exc}). Repair or remove "
+            f"it deliberately; spend will not be assumed to be zero."
+        ) from exc
+    if spent < 0:
+        raise TeacherConfigError(f"Shared budget ledger {path} has negative spend {spent}")
+    return {"cumulative_cost_usd": spent, "version": version}
+
+
+def _scrub(text: str, secrets) -> str:
+    """Remove every secret value from *text* so it can be recorded or shown."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "<redacted>")
+    return text
+
 
 def _backend_class_for(api_type: str):
     """Resolve apiType string to backend class."""
@@ -141,6 +181,9 @@ class TeacherClient:
             api_key = self._resolve_api_key(endpoint_name, api_type)
             self._endpoint_registry[endpoint_name] = (ep_cfg, api_key)
 
+        # Secret values, for scrubbing anything derived from an SDK exception.
+        self._api_keys = {key for _cfg, key in self._endpoint_registry.values()}
+
         # Lazily-created backend instances.  Tests may replace entries with mocks.
         self._backends = {}
 
@@ -168,7 +211,7 @@ class TeacherClient:
         self._error_log_path = project_root / "artifacts" / "api_errors.jsonl"
         self._cost_log_path.parent.mkdir(parents=True, exist_ok=True)
 
-        self._budget_state_path = project_root / "artifacts" / ".budget_state.json"
+        self._budget_state_path = project_root / BUDGET_STATE_FILE
         self._load_budget_state()
 
     # ------------------------------------------------------------------
@@ -301,36 +344,21 @@ class TeacherClient:
     # ------------------------------------------------------------------
 
     def _load_budget_state(self):
-        """Load cumulative spend from ``artifacts/.budget_state.json``.
+        """Load cumulative spend from the shared ledger (see :func:`read_budget_state`).
 
-        Budget state file format::
-
-            {
-                "cumulative_cost_usd": 1.234,
-                "budget_cap_usd": 5.0,
-                "last_updated": "2026-06-19T12:00:00+00:00",
-                "version": 1
-            }
-
-        If the file does not exist the budget starts at ``0.0``.
+        If the file does not exist the budget starts at ``0.0``. A corrupt file
+        raises ``TeacherConfigError``: spend is never assumed to be zero.
         The budget state file can be edited manually — it is a soft
         cost-control limit, not a security boundary (see T-04-01).
         """
+        state = read_budget_state(self._project_root)
+        self._total_cost = state["cumulative_cost_usd"]
+        self._budget_version = state["version"]
         if self._budget_state_path.exists():
-            try:
-                data = json.loads(self._budget_state_path.read_text())
-                self._total_cost = float(data.get("cumulative_cost_usd", 0.0))
-                self._budget_version = int(data.get("version", 1))
-                print(
-                    f"Budget state loaded: ${self._total_cost:.4f} "
-                    f"of ${self._budget_cap:.2f}"
-                )
-            except (json.JSONDecodeError, ValueError, KeyError):
-                self._total_cost = 0.0
-                self._budget_version = 1
-        else:
-            self._total_cost = 0.0
-            self._budget_version = 1
+            print(
+                f"Budget state loaded: ${self._total_cost:.4f} "
+                f"of ${self._budget_cap:.2f}"
+            )
 
     def _save_budget_state(self):
         """Persist current cumulative spend to ``artifacts/.budget_state.json``.
@@ -399,10 +427,18 @@ class TeacherClient:
         Budget enforcement reads the persisted total from disk on startup
         (see ``_load_budget_state``), so the cap applies across runs.
         """
-        if self._total_cost >= self._budget_cap:
+        if self.budget_exhausted():
             raise BudgetExceededError(
                 f"Budget cap exceeded: ${self._total_cost:.4f} >= ${self._budget_cap:.2f}"
             )
+
+    def budget_exhausted(self) -> bool:
+        """``True`` once recorded cumulative spend has reached the cap.
+
+        The one home of the cap rule; preflight and every caller read this
+        rather than restating the comparison.
+        """
+        return self._total_cost >= self._budget_cap
 
     # ------------------------------------------------------------------
     # Retry classification
@@ -440,13 +476,14 @@ class TeacherClient:
         Returns:
             ``_ResponseWrapper`` with ``.choices[0].message.content`` and ``.usage``.
         """
-        self._check_circuit()
-        self._check_budget()
         if self._cache_only:
+            # Replay kill switch: refuse before any gate that could mask it.
             raise TeacherConfigError(
                 "teacher.cache_only is true for this run: teacher calls are disabled "
                 "(replay from the approved cache; a cache miss must fail, not call out)"
             )
+        self._check_circuit()
+        self._check_budget()
 
         backend = self._resolve_backend(model_name)
 
@@ -628,6 +665,7 @@ class TeacherClient:
                 "endpoint": endpoint_name,
                 "listed": None,
                 "provider_model": None,
+                "detail": None,
             }
             try:
                 backend = self._resolve_backend(model_name)
@@ -635,6 +673,14 @@ class TeacherClient:
                 entry["provider_model"] = backend.provider_mapping().get(model_id)
             except NotImplementedError:
                 pass  # endpoint cannot list models: stays unverified
+            except Exception as exc:
+                # Endpoint down, key refused, or a /model/info payload we do not
+                # understand. Report it; a failed probe is never a confirmation.
+                # A listing already obtained from /models is a fact and is kept;
+                # only the step that failed is marked unknown. Just the exception
+                # class and message are kept — never the request (which carries
+                # the key) — and the message is scrubbed in case an SDK echoes it.
+                entry["detail"] = _scrub(f"{type(exc).__name__}: {exc}", self._api_keys)
             report[model_name] = entry
         return report
 

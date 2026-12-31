@@ -41,6 +41,22 @@ from training.backends.base import (
 ADAPTER_FILE = "adapters.safetensors"
 METADATA_FILE = "training_metadata.json"
 
+#: Oldest mlx-lm this backend's calls are known against (``return_config``,
+#: ``resume_adapter_file``, callback payload keys, ``utils.save`` signature).
+MIN_MLX_LM_VERSION = (0, 32, 0)
+
+
+def _parse_version(text: str) -> tuple:
+    """Leading numeric components of a version string: ``"0.32.0rc1"`` → ``(0, 32, 0)``,
+    ``"1.0"`` → ``(1, 0)``. A pre-release suffix never raises the version."""
+    parts = []
+    for piece in text.split("."):
+        if not piece or not piece[0].isdigit():
+            break
+        digits = piece[: next((i for i, ch in enumerate(piece) if not ch.isdigit()), len(piece))]
+        parts.append(int(digits))
+    return tuple(parts)
+
 
 class _LossRecorder:
     """TrainingCallback that keeps every reported loss point."""
@@ -92,6 +108,12 @@ class MlxTrainingBackend(TrainingBackend):
             ) from exc
         if not mx.metal.is_available():
             raise TrainingBackendUnavailableError("training backend 'mlx' found no Metal device on this Mac")
+        installed = self.version
+        if installed == "unknown" or _parse_version(installed) < MIN_MLX_LM_VERSION:
+            raise TrainingBackendUnavailableError(
+                f"training backend 'mlx' needs mlx-lm >= {'.'.join(map(str, MIN_MLX_LM_VERSION))} "
+                f"(requirements.txt allows older); found {installed}"
+            )
 
     # -- contract ------------------------------------------------------------
 
@@ -105,14 +127,31 @@ class MlxTrainingBackend(TrainingBackend):
         return self._run(spec, resume_file=str(spec.resume_from / ADAPTER_FILE))
 
     def merge(self, spec: TrainingSpec, merged_dir: Path) -> Path:
-        mlx_utils = self._import_trainer().utils
+        """Merge the trained adapter into a copy of the pinned student.
+
+        Every file in ``merged_dir`` comes from the pinned revision: weights
+        are loaded with ``revision=spec.base_revision`` and the tokenizer,
+        config and any ``*.py``/``generation_config.json`` are taken from that
+        same snapshot — not from whatever the cache resolves for the repo's
+        default branch. The tensor inventory #118 exports (names, shapes,
+        dtypes, tied relationships) is derived from the safetensors headers
+        and ``config.json`` in this directory.
+
+        The source adapter and checkpoints are preserved.
+
+        Returns:
+            ``merged_dir``.
+        """
+        mlx_lm = self._import_trainer()
+        mlx_utils = mlx_lm.utils
         adapter_dir = spec.resume_from if spec.resume_from is not None else spec.adapter_dir
         adapter_file = adapter_dir / ADAPTER_FILE
         if not adapter_file.exists():
             raise TrainingBackendError(f"No adapter to merge at {adapter_file}")
 
+        model_path = self._model_path(spec)
         model, tokenizer, config = mlx_utils.load(
-            self._model_path(spec),
+            model_path,
             adapter_path=str(adapter_dir),
             return_config=True,
             revision=spec.base_revision,
@@ -122,7 +161,14 @@ class MlxTrainingBackend(TrainingBackend):
             raise TrainingBackendError(f"adapter at {adapter_dir} applied no LoRA layers to {spec.base_model}")
         model.update_modules(fused)
         merged_dir.mkdir(parents=True, exist_ok=True)
-        mlx_utils.save(merged_dir, spec.base_model, model, tokenizer, config, donate_model=False)
+        mlx_utils.save(
+            merged_dir,
+            self._pinned_snapshot(model_path, spec.base_revision),
+            model,
+            tokenizer,
+            config,
+            donate_model=False,
+        )
         return merged_dir
 
     # -- internals -----------------------------------------------------------
@@ -137,8 +183,22 @@ class MlxTrainingBackend(TrainingBackend):
     def _model_path(spec: TrainingSpec) -> str:
         return str(spec.base_model)
 
+    @staticmethod
+    def _pinned_snapshot(model_path: str, revision: str) -> Path:
+        """Local directory of ``model_path`` at exactly ``revision``.
+
+        ``utils.save`` resolves a repo id through ``snapshot_download`` with no
+        revision, which returns the cached default branch. Resolving the
+        snapshot here first keeps auxiliary files on the pinned commit.
+        """
+        from huggingface_hub import snapshot_download
+
+        if Path(model_path).exists():
+            return Path(model_path)  # local student: already immutable
+        return Path(snapshot_download(model_path, revision=revision, local_files_only=True))
+
     def _check_lineage(self, spec: TrainingSpec) -> None:
-        """Refuse to continue an adapter trained from a different student or backend."""
+        """Refuse to continue an adapter trained from a different student, revision or backend."""
         meta_path = spec.resume_from / METADATA_FILE
         if not meta_path.exists():
             raise TrainingBackendError(
@@ -147,8 +207,9 @@ class MlxTrainingBackend(TrainingBackend):
             )
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         mismatches = []
-        if meta.get("base_model") != spec.base_model:
-            mismatches.append(f"base_model: {meta.get('base_model')!r} != {spec.base_model!r}")
+        for key in ("base_model", "base_revision"):
+            if meta.get(key) != getattr(spec, key):
+                mismatches.append(f"{key}: {meta.get(key)!r} != {getattr(spec, key)!r}")
         if meta.get("backend") != self.name:
             mismatches.append(f"backend: {meta.get('backend')!r} != {self.name!r}")
         if mismatches:
@@ -160,10 +221,16 @@ class MlxTrainingBackend(TrainingBackend):
         from mlx_lm import lora as mlx_lora
 
         for split in ("train", "valid"):
-            if not (spec.data_dir / f"{split}.jsonl").exists():
+            path = spec.data_dir / f"{split}.jsonl"
+            if not path.exists():
                 raise TrainingBackendError(
-                    f"{spec.data_dir / f'{split}.jsonl'} is missing; the backend consumes "
-                    f"frozen train.jsonl/valid.jsonl only"
+                    f"{path} is missing; the backend consumes frozen train.jsonl/valid.jsonl only"
+                )
+            if split == "valid" and not path.read_text(encoding="utf-8").strip():
+                # mlx-lm silently trains without validation on an empty valid set;
+                # the run would then have no validation evidence to report.
+                raise TrainingBackendError(
+                    f"{path} is empty; a frozen validation split is required (training evidence needs validation loss)"
                 )
 
         args = dict(mlx_lora.CONFIG_DEFAULTS)
@@ -195,6 +262,11 @@ class MlxTrainingBackend(TrainingBackend):
 
         recorder = _LossRecorder()
         started = datetime.now(timezone.utc)
+        # ``lora.run`` seeds numpy before ``train_model`` seeds MLX; call the
+        # former so the run matches a seeded CLI run exactly.
+        import numpy as np
+
+        np.random.seed(args.seed)
         mlx_lm.lora.train_model(args, model, train_set, valid_set, training_callback=recorder)
         duration_s = (datetime.now(timezone.utc) - started).total_seconds()
 

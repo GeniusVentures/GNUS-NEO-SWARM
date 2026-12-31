@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from training.config import TrainingConfig
+from training.student_profile import is_commit_hash
 
 
 class TrainingBackendError(Exception):
@@ -42,10 +43,10 @@ class TrainingSpec:
 
     Attributes:
         niche: Specialist niche the adapter belongs to.
-        base_model: Pinned student model reference (HF repo id or local path).
-        base_revision: HF commit hash of the student, when pinned. ``None``
-            means "whatever the reference resolves to" and must not be used
-            for a delivery run.
+        base_model: Student model reference (HF repo id or local path).
+        base_revision: Commit hash of the student. Required: a run is only
+            reproducible against an immutable revision, so a branch name or
+            ``None`` is refused at construction.
         data_dir: Directory holding the frozen ``train.jsonl``/``valid.jsonl``.
         adapter_dir: Output directory for resumable checkpoints and the adapter.
         hyperparameters: LoRA hyperparameters from the effective config.
@@ -55,11 +56,20 @@ class TrainingSpec:
 
     niche: str
     base_model: str
-    base_revision: Optional[str]
+    base_revision: str
     data_dir: Path
     adapter_dir: Path
     hyperparameters: TrainingConfig
     resume_from: Optional[Path] = None
+
+    def __post_init__(self) -> None:
+        if not self.base_model or not self.base_model.strip():
+            raise TrainingBackendError("TrainingSpec.base_model must be a non-empty model reference")
+        if not is_commit_hash(self.base_revision):
+            raise TrainingBackendError(
+                f"TrainingSpec.base_revision {self.base_revision!r} is not a commit hash; "
+                f"pin {self.base_model} to one before training"
+            )
 
 
 @dataclass(frozen=True)
@@ -74,8 +84,7 @@ class TrainingOutcome:
             file when no periodic checkpoint exists.
         loss_history: Reported points, each with ``iteration`` plus
             ``train_loss`` and/or ``val_loss``.
-        final_val_loss: Last validation loss; ``math.inf`` when the run
-            reported none.
+        final_val_loss: Last validation loss.
         iterations_completed: Optimizer steps completed in this call.
         resumed: ``True`` when the call continued from ``resume_from``.
         optimizer_state_restored: ``False`` when the trainer resumed weights
@@ -95,9 +104,13 @@ class TrainingOutcome:
     def validate(self) -> None:
         """Reject an outcome that cannot serve as training evidence.
 
+        A run that reported no validation loss is not evidence: Architecture
+        §5 — a missing measurement cannot pass.
+
         Raises:
-            TrainingBackendError: If no adapter was written, no loss was
-                reported, or any reported loss is not a finite number.
+            TrainingBackendError: If no adapter was written, no training loss
+                or no validation loss was reported, or any reported loss is
+                not a finite number.
         """
         if not self.adapter_path.exists():
             raise TrainingBackendError(
@@ -105,6 +118,11 @@ class TrainingOutcome:
             )
         if not self.loss_history:
             raise TrainingBackendError(f"backend '{self.backend}' reported no loss values for '{self.niche}'")
+        if not math.isfinite(self.final_val_loss):
+            raise TrainingBackendError(
+                f"backend '{self.backend}' reported no validation loss for '{self.niche}'; "
+                f"training evidence needs at least one finite val_loss"
+            )
         for point in self.loss_history:
             for key in ("train_loss", "val_loss"):
                 if key in point and not math.isfinite(float(point[key])):
