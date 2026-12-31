@@ -138,6 +138,7 @@ class TestBigpatentTask:
 class TestCustomTaskFailFast:
     """Failure-mode tests (Plan 04-02 Task 1, behavior 5-6)."""
 
+    @pytest.mark.integration
     def test_invalid_dataset_path_raises_descriptive_error(self, tmp_path):
         """Test 5: Custom task YAML fails fast on invalid dataset_path with a
         descriptive error when the task is actually loaded (not just registered).
@@ -146,6 +147,11 @@ class TestCustomTaskFailFast:
         at load time via ``load`` (or the deprecated ``load_task_or_group``).
         This test verifies the fail-fast contract: a broken dataset_path does
         not silently succeed.
+
+        Marked ``integration``: lm_eval resolves ``dataset_path`` against the
+        Hugging Face Hub, so proving the *descriptive* error requires asking the
+        Hub whether the dataset exists. Unit tests may not leave loopback
+        (``conftest.no_external_network``).
         """
         _write_minimal_dataset_stub_yaml(tmp_path / "broken.yaml")
         from lm_eval.tasks import TaskManager
