@@ -276,7 +276,15 @@ def test_preflight_offline_reports_everything_but_is_not_ready(root, tmp_path, r
     assert "api_key" not in json.dumps(record)
 
 
-def test_preflight_fails_when_the_unavailable_backend_is_selected(root, tmp_path):
+def test_preflight_fails_when_the_unavailable_backend_is_selected(root, tmp_path, monkeypatch):
+    """Platform-independent: force the real ``mlx`` backend to report itself
+    unavailable, so the test means the same thing on WSL and on Apple Silicon."""
+    from training.backends.mlx import MlxTrainingBackend, TrainingBackendUnavailableError
+
+    def refuse(self):
+        raise TrainingBackendUnavailableError("training backend 'mlx' forced unavailable for test")
+
+    monkeypatch.setattr(MlxTrainingBackend, "check_available", refuse)
     record = run_preflight(
         root,
         "qa_technical",
@@ -285,6 +293,7 @@ def test_preflight_fails_when_the_unavailable_backend_is_selected(root, tmp_path
         fetch_profile=_small_student,
     )
     assert record["backend"]["available"] is False
+    assert record["backend"]["detail"] == "training backend 'mlx' forced unavailable for test"
     assert any(e.startswith("backend: training backend 'mlx'") for e in record["errors"])
 
 

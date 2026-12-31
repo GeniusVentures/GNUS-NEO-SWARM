@@ -323,18 +323,25 @@ def test_resume_without_lineage_record_is_refused(tmp_path):
         ({"backend": "mlx", "base_model": "org/student", "base_revision": "0" * 40}, None),
     ],
 )
-def test_resume_checks_student_revision_and_backend_lineage(tmp_path, record, expected):
+def test_resume_checks_student_revision_and_backend_lineage(tmp_path, record, expected, monkeypatch):
     spec = _spec(tmp_path, resume_from=tmp_path / "prior")
     spec.resume_from.mkdir()
     (spec.resume_from / "adapters.safetensors").write_bytes(b"a")
     (spec.resume_from / METADATA_FILE).write_text(json.dumps(record))
+    backend = MlxTrainingBackend()
     if expected is None:
-        # Lineage passes; the run itself then needs mlx-lm, which is absent here.
+        # Lineage passes and the run proceeds. Pin the trainer import so this is
+        # identical on WSL (mlx-lm absent) and on Apple Silicon (present): the
+        # real library must never be loaded, and no Hub request may be made.
+        def no_trainer():
+            raise TrainingBackendUnavailableError("mlx-lm is not installed (forced for test)")
+
+        monkeypatch.setattr(backend, "_import_trainer", no_trainer)
         with pytest.raises(TrainingBackendUnavailableError, match="mlx-lm is not installed"):
-            MlxTrainingBackend().resume(spec)
+            backend.resume(spec)
     else:
         with pytest.raises(TrainingBackendError, match=expected):
-            MlxTrainingBackend().resume(spec)
+            backend.resume(spec)
 
 
 @pytest.mark.parametrize("revision", [None, "", "main", "0" * 39, "z" * 40])
