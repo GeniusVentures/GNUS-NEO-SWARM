@@ -1,6 +1,15 @@
 # POC-D1-01 record | Configure teachers, student and trainer selection
 
-**Issue** [#116](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/116) · **Plan** [POC-D1-PLAN.md](POC-D1-PLAN.md) · **Branch** `poc-d1/01-config-teachers-student` (from `develop` @ `8fe4b73`) · **Date** 2026-12-31 · **Status** implemented, two checks unverified (below). No credentials in this record.
+**Issue** [#116](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/116) · **Plan** [POC-D1-PLAN.md](POC-D1-PLAN.md) · **GSD phase** 4.1 · **Branch** `poc-d1/01-config-teachers-student` (from `develop` @ `8fe4b73`) · **Date** 2026-12-31 · **Code revision** `fe33675` · **Status** engineering-complete; two gates open (independent review, Apple Silicon/endpoint evidence) — see [verification](../phases/04.1-teacher-and-trainer-configuration/04.1-VERIFICATION.md). No credentials in this record.
+
+## Review outcome (2026-12-31)
+
+| Gate | Result | Record |
+|---|---|---|
+| Architecture + consistency | 1 Blocker + 12 Warnings on `40d2d45`; all in-scope fixed `f24bbca`; W-1 (duplicate MLX path) deferred to #118 | [04.1-ARCHITECTURE-REVIEW.md](../phases/04.1-teacher-and-trainer-configuration/04.1-ARCHITECTURE-REVIEW.md) |
+| Security | 5 Warnings on `f24bbca`; W-1..W-4 fixed `fe33675`; W-5, I-6, I-7 inherited → owner decisions | [04.1-SECURITY-REVIEW.md](../phases/04.1-teacher-and-trainer-configuration/04.1-SECURITY-REVIEW.md) |
+| Independent codex review | **BLOCKED** — `review_budget.py` does not admit `.planning/workstreams/…/phases/…` task paths | [04.1-REVIEW.md](../phases/04.1-teacher-and-trainer-configuration/04.1-REVIEW.md) |
+| Regression (HEAD vs BASE, same venv) | 247 vs 136 passed; failure and error sets byte-identical | [04.1-VERIFICATION.md](../phases/04.1-teacher-and-trainer-configuration/04.1-VERIFICATION.md) |
 
 ## Teachers (run profile `gnus-poc/config/runs/poc_d1.yaml`)
 
