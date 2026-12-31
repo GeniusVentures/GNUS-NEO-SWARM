@@ -2,13 +2,13 @@
 milestone: POC-D1
 workstream: poc
 owner: Shuki Zanyovka
-status: planned
+status: in_progress
 depends_on: [phase-2, phase-3, phase-4]
 ---
 
 # POC-D1 | Four compact SGFP4 specialists
 
-**Owner** Shuki Zanyovka, system architect. GitHub assignment pending access.
+**Owner** Shuki Zanyovka, system architect. See the [GSD workflow for phases 4.1–4.6](POC-D1-WORKFLOW.md).
 **Effort** Two working days, up to 16 hands-on hours from access and compute readiness. Log unattended compute time separately.
 **Question** Can Python transfer knowledge from GLM-5.4 and DeepSeek V4 Pro through a configurable training backend to four compact specialists and preserve it after SGFP4 export?
 

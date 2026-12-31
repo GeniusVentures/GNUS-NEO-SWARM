@@ -12,11 +12,17 @@ Scope is bounded to what a Python training pipeline can prove. Distributed swarm
 - [x] **Phase 2: Training & Distillation Quality** — KD convergence with temperature sweeping, valid LoRA adapters, evaluation metrics, rules-based specialist routing (completed 2026-06-21)
 - [x] **Phase 3: FP4 Quantization & Artifact Integrity** — SGFP4 v2 adaptive macroblock quantization (4×4 to 64×64), Laplacian error analysis, quadtree layout, dual-mode + Log mode, provenance manifests (completed 2026-08-17)
 - [x] **Phase 4: Benchmark Evaluation** — Established benchmark suite scoring as quality gate with manual feedback loop to distillation (completed 2026-08-17)
+- [ ] **Phase 4.1: Teacher and trainer configuration** (D1-01, #116)
+- [ ] **Phase 4.2: Specialist datasets** (D1-02, #117)
+- [ ] **Phase 4.3: Technical QA export** (D1-03, #118)
+- [ ] **Phase 4.4: Remaining specialist exports** (D1-04, #119)
+- [ ] **Phase 4.5: Quality and cost evaluation** (D1-05, #120)
+- [ ] **Phase 4.6: Reproducible handoff** (D1-06, #121)
 - [ ] **Phase 5: PTDS v4 Specialist Distillation** — Teacher→Parent→Specialist 3-tier distillation, SGFP4 hybrid quantization, role-based specialist taxonomy
 
 ## POC-D1 | Four compact SGFP4 specialists
 
-**Planned** for Shuki Zanyovka, pending GitHub access. Allow two hands-on days. Use GLM-5.4 and DeepSeek V4 Pro as remote teachers. Select the student trainer through Python configuration (`training.backend`). Prove one real backend using Phases 2–4. Follow the [six-task plan and acceptance checklist](milestones/POC-D1-PLAN.md).
+Shuki Zanyovka owns Phases 4.1 through 4.6. Phase 4.1 awaits review and verification. Allow two hands-on days. Use GLM-5.4 and DeepSeek V4 Pro as remote teachers. Select the student trainer through Python configuration (`training.backend`). Prove one real backend using Phases 2–4. Follow the [six-task plan and acceptance checklist](milestones/POC-D1-PLAN.md).
 
 - [ ] Day 1 (D1-01 through D1-03) · Verify both teachers, cache approved examples, pin the compact student and budget, and test backend selection. Distill, export and independently reload technical QA.
 - [ ] Day 2 (D1-04 through D1-06) · Repeat for code, encyclopedic and patents. Compare all four against baseline, verify SGFP4 quality gates and demonstrate replay without teacher calls.
@@ -131,6 +137,102 @@ Plans:
 - [x] 04-03-PLAN.md
 - [x] 04-04-PLAN.md
 
+### Phase 4.1: Teacher and trainer configuration
+
+**Goal**: Verify teacher access, the pinned student and independent Python backend selection before generation.
+**Depends on**: Phase 4
+**Requirements**: D1-01
+**Success Criteria** (what must be TRUE):
+
+  1. Both teacher IDs, provider mappings, usage rights, storage and Apple Silicon readiness have evidence.
+  2. Tests prove lazy backend selection, rejection before paid calls, profile isolation and cumulative $5 enforcement.
+
+**Plans**: 1 plan
+
+- [x] 04.1-01-PLAN.md (implementation recorded, acceptance pending)
+
+[D1-01 context](phases/04.1-teacher-and-trainer-configuration/04.1-CONTEXT.md) · [Issue #116](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/116)
+
+### Phase 4.2: Specialist datasets
+
+**Goal**: Freeze approved training data and independent tests for all four domains.
+**Depends on**: Phase 4.1
+**Requirements**: D1-02
+**Success Criteria** (what must be TRUE):
+
+  1. Each domain has 32 accepted examples and 16 disjoint scored tests with frozen hashes and rubric.
+  2. Both teachers have traceable costs and provenance. Verify specialist prompt lookup before generation.
+
+**Plans**: TBD
+
+Run `/gsd-plan-phase 4.2 --ws poc` after Phase 4.1 passes.
+
+[D1-02 context](phases/04.2-specialist-datasets/04.2-CONTEXT.md) · [Issue #117](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/117)
+
+### Phase 4.3: Technical QA export
+
+**Goal**: Train, merge, export and independently reload one technical QA specialist.
+**Depends on**: Phase 4.2
+**Requirements**: D1-03
+**Success Criteria** (what must be TRUE):
+
+  1. The dispatcher, MLX checkpoint resume and merged weights work on real hardware.
+  2. The complete SGFP4 package passes integrity and clean reload with matched scores recorded. Hold scaling on failure.
+
+**Plans**: TBD
+
+Run `/gsd-plan-phase 4.3 --ws poc` after Phase 4.2 passes.
+
+[D1-03 context](phases/04.3-technical-qa-export/04.3-CONTEXT.md) · [Issue #118](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/118)
+
+### Phase 4.4: Remaining specialist exports
+
+**Goal**: Produce distinct code, encyclopedic and patent specialists from the same clean base.
+**Depends on**: Phase 4.3
+**Requirements**: D1-04
+**Success Criteria** (what must be TRUE):
+
+  1. Three separate runs use fresh adapters and optimizers with frozen inputs.
+  2. Each complete export has independent evidence and passes clean reload.
+
+**Plans**: TBD
+
+Run `/gsd-plan-phase 4.4 --ws poc` after Phase 4.3 passes.
+
+[D1-04 context](phases/04.4-remaining-specialist-exports/04.4-CONTEXT.md) · [Issue #119](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/119)
+
+### Phase 4.5: Quality and cost evaluation
+
+**Goal**: Measure quality, integrity and spend, including a cache-only replay.
+**Depends on**: Phase 4.4
+**Requirements**: D1-05
+**Success Criteria** (what must be TRUE):
+
+  1. Each domain has raw baseline, distilled and reloaded results against configured gates.
+  2. Replay with API disabled makes no paid calls and missing cache entries fail clearly.
+
+**Plans**: TBD
+
+Run `/gsd-plan-phase 4.5 --ws poc` after Phase 4.4 passes.
+
+[D1-05 context](phases/04.5-quality-and-cost-evaluation/04.5-CONTEXT.md) · [Issue #120](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/120)
+
+### Phase 4.6: Reproducible handoff
+
+**Goal**: Deliver four independently reloadable packages and a reproducible report.
+**Depends on**: Phase 4.5
+**Requirements**: D1-06
+**Success Criteria** (what must be TRUE):
+
+  1. All four exports pass the milestone checklist with hashes, storage references and replay instructions.
+  2. Report actual device measurements or label them unverified. Keep weights outside Git.
+
+**Plans**: TBD
+
+Run `/gsd-plan-phase 4.6 --ws poc` after Phase 4.5 passes.
+
+[D1-06 context](phases/04.6-reproducible-handoff/04.6-CONTEXT.md) · [Issue #121](https://github.com/GeniusVentures/GNUS-NEO-SWARM/issues/121)
+
 ### Phase 5: PTDS v4 Specialist Distillation
 
 **Goal**: Implement Teacher→Parent→Specialist 3-tier distillation per PTDS v4 §3, support SGFP4 hybrid quantization, and introduce role-based specialist taxonomy.
@@ -149,7 +251,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5
+Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 4.1 -> 4.2 -> 4.3 -> 4.4 -> 4.5 -> 4.6 -> 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -157,6 +259,12 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5
 | 2. Training & Distillation Quality | 5/5 | Shipped | PR #76 |
 | 3. FP4 Quantization & Artifact Integrity | 3/3 | Complete   | 2026-08-17 |
 | 4. Benchmark Evaluation | 4/4 | Complete   | 2026-08-17 |
+| 4.1. Teacher and trainer configuration | 1/1 | Pending verification | - |
+| 4.2. Specialist datasets | 0/? | Not started | - |
+| 4.3. Technical QA export | 0/? | Not started | - |
+| 4.4. Remaining specialist exports | 0/? | Not started | - |
+| 4.5. Quality and cost evaluation | 0/? | Not started | - |
+| 4.6. Reproducible handoff | 0/? | Not started | - |
 | 5. PTDS v4 Specialist Distillation | 0/? | Not started | - |
 
 ## Scope Boundaries
