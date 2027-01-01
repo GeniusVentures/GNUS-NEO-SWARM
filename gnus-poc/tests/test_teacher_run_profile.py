@@ -207,6 +207,45 @@ def test_generate_defaults_to_the_profile_primary_teacher(tmp_path):
         client._resolve_backend("deepseek-v4-fast")
 
 
+def test_api_key_is_looked_up_by_endpoint_name_then_api_type_never_by_another_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("LITELLM_API_KEY", "sk-other-proxy")
+    monkeypatch.delenv("OTHER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    config = {
+        "endpoints": {"other": {"url": "http://127.0.0.1:4000", "apiType": "openai"}},
+        "models": {"model": {"endpoint": "other", "model_id": "model"}},
+        "teacher": {"level1": "model"},
+        "teacher_benchmark": {},
+    }
+
+    with pytest.raises(TeacherConfigError, match="No API key found for endpoint 'other'") as exc_info:
+        TeacherClient(project_root=tmp_path, config=config)
+
+    message = str(exc_info.value)
+    assert "OTHER_API_KEY" in message and "OPENAI_API_KEY" in message
+    assert "LITELLM_API_KEY" not in message
+
+
+def test_litellm_endpoint_reads_litellm_api_key(monkeypatch):
+    monkeypatch.setenv("LITELLM_API_KEY", "sk-test")
+    monkeypatch.delenv("OTHER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert TeacherClient._resolve_api_key("litellm", "openai") == "sk-test"
+
+
+def test_endpoint_named_key_wins_over_the_api_type_key(monkeypatch):
+    monkeypatch.setenv("OTHER_API_KEY", "sk-endpoint")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-type")
+    assert TeacherClient._resolve_api_key("other", "openai") == "sk-endpoint"
+
+
+def test_api_type_key_is_used_when_the_endpoint_key_is_missing(monkeypatch):
+    monkeypatch.setenv("LITELLM_API_KEY", "sk-other-proxy")
+    monkeypatch.delenv("OTHER_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-type")
+    assert TeacherClient._resolve_api_key("other", "openai") == "sk-type"
+
+
 # -- the gate on the paid path (review B-1) ---------------------------------------
 
 
@@ -240,6 +279,44 @@ def test_resolve_run_refuses_an_unavailable_backend_before_any_teacher_exists(tm
     constructed = []
     monkeypatch.setattr(synthetic.TeacherClient, "__init__", lambda self, *a, **k: constructed.append(self), None)
     with pytest.raises(TrainingBackendUnavailableError, match="mlx"):
+        synthetic.resolve_run(root, "qa_technical", profile)
+    assert constructed == []
+
+
+def test_resolve_run_refuses_a_plain_http_remote_endpoint_before_any_teacher_exists(tmp_path, monkeypatch):
+    import yaml
+
+    from config.loader import ConfigValidationError
+    from distill import synthetic
+
+    root = _minimal_root(tmp_path)
+    profile = _profile(tmp_path, backend="nope")
+    data = yaml.safe_load(profile.read_text())
+    data["endpoints"] = {"litellm": {"url": "http://teach.example.com/v1", "apiType": "openai"}}
+    profile.write_text(yaml.safe_dump(data))
+    constructed = []
+    monkeypatch.setattr(synthetic.TeacherClient, "__init__", lambda self, *a, **k: constructed.append(self), None)
+
+    with pytest.raises(ConfigValidationError, match=r"endpoints\.litellm\.url:"):
+        synthetic.resolve_run(root, "qa_technical", profile)
+    assert constructed == []
+
+
+def test_resolve_run_refuses_an_unbounded_cap_before_any_teacher_exists(tmp_path, monkeypatch):
+    import yaml
+
+    from config.loader import ConfigValidationError
+    from distill import synthetic
+
+    root = _minimal_root(tmp_path)
+    profile = _profile(tmp_path, backend="nope")
+    data = yaml.safe_load(profile.read_text())
+    data["teacher"]["budget_cap_usd"] = float("inf")
+    profile.write_text(yaml.safe_dump(data))
+    constructed = []
+    monkeypatch.setattr(synthetic.TeacherClient, "__init__", lambda self, *a, **k: constructed.append(self), None)
+
+    with pytest.raises(ConfigValidationError, match=r"teacher\.budget_cap_usd:"):
         synthetic.resolve_run(root, "qa_technical", profile)
     assert constructed == []
 
@@ -480,8 +557,19 @@ def test_cost_is_ledgered_at_the_moment_the_call_returns(tmp_path, monkeypatch):
     assert client.call_count == 1
     logged = [json.loads(line) for line in (tmp_path / "artifacts" / "api_cost.jsonl").read_text().splitlines()]
     assert len(logged) == 1
-    assert logged[0]["cumulative_cost_usd"] == pytest.approx(client.total_cost, abs=1e-6)  # log stores 6 dp
-    assert logged[0]["cost_usd"] == pytest.approx(client.total_cost, abs=1e-6)
+    assert logged[0]["cumulative_cost_usd_estimated"] == pytest.approx(client.total_cost, abs=1e-6)
+    assert logged[0]["cost_usd_estimated"] == pytest.approx(client.total_cost, abs=1e-6)
+    assert "cost_usd" not in logged[0]
+
+
+def test_budget_exceeded_message_labels_the_estimate(tmp_path, monkeypatch):
+    monkeypatch.setenv("LITELLM_API_KEY", "sk-test")
+    config = {**CONFIG, "teacher": {**CONFIG["teacher"], "budget_cap_usd": 0.0005}}
+    client = _client(tmp_path, config=config, backend=_costly_backend(cost_per_call=0.0006))
+    client.generate("glm-5.4", [{"role": "user", "content": "q"}])
+
+    with pytest.raises(BudgetExceededError, match="estimated"):
+        client.generate("glm-5.4", [{"role": "user", "content": "q"}])
 
 
 def test_retry_path_error_log_is_scrubbed_of_the_api_key(tmp_path, monkeypatch):
