@@ -12,6 +12,11 @@ on:
     branches:
       - develop
   workflow_dispatch:
+    inputs:
+      mlx_integration:
+        description: "Run the gated real-MLX tests (downloads the pinned student, ~1.2 GB). Needs owner approval."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -69,4 +74,15 @@ jobs:
           .venv/bin/python -m pytest
           -m "not slow and not integration"
           --strict-markers
+          --durations=20
+
+      - name: Run gated real-MLX integration tests (manual dispatch with mlx_integration=true only)
+        if: github.event_name == 'workflow_dispatch' && inputs.mlx_integration == true
+        env:
+          GNUS_POC_MLX_INTEGRATION: "1"
+        run: >-
+          .venv/bin/python -m pytest tests/test_mlx_integration.py
+          -m integration
+          --strict-markers
+          -v
           --durations=20
