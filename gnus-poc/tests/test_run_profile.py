@@ -447,7 +447,7 @@ def test_preflight_is_ready_when_every_check_passes(root, tmp_path, ready_backen
     )
     record = run_preflight(root, "qa_technical", _d1_like(root, tmp_path), fetch_profile=_small_student)
     assert record["teachers"]["models"]["glm-5.4"]["provider_model"] == "zai/glm-5.4"
-    assert record["teachers"]["spent_usd"] == 0.0
+    assert record["teachers"]["spent_usd_estimated"] == 0.0
     assert record["teachers"]["cascade"] is False and record["teachers"]["budget_exhausted"] is False
     assert record["errors"] == [] and record["ready"] is True
 
@@ -458,9 +458,9 @@ def test_preflight_fails_when_the_shared_budget_is_already_spent(root, tmp_path,
     record = run_preflight(
         root, "qa_technical", _d1_like(root, tmp_path), verify_endpoint=False, fetch_profile=_small_student
     )
-    assert record["teachers"]["spent_usd"] == 5.0
+    assert record["teachers"]["spent_usd_estimated"] == 5.0
     assert record["teachers"]["budget_exhausted"] is True
-    assert any("already spent" in e for e in record["errors"])
+    assert any("already spent" in e and "estimated" in e for e in record["errors"])
 
 
 def test_preflight_fails_closed_on_a_corrupt_ledger(root, tmp_path, ready_backend):
@@ -470,7 +470,7 @@ def test_preflight_fails_closed_on_a_corrupt_ledger(root, tmp_path, ready_backen
     record = run_preflight(
         root, "qa_technical", _d1_like(root, tmp_path), verify_endpoint=False, fetch_profile=_small_student
     )
-    assert record["teachers"]["spent_usd"] is None
+    assert record["teachers"]["spent_usd_estimated"] is None
     assert any("ledger" in e and "unreadable" in e for e in record["errors"])
     assert record["ready"] is False
 
@@ -481,7 +481,7 @@ def test_preflight_offline_does_not_need_an_api_key(root, tmp_path, ready_backen
     record = run_preflight(
         root, "qa_technical", _d1_like(root, tmp_path), verify_endpoint=False, fetch_profile=_small_student
     )
-    assert record["teachers"]["spent_usd"] == 0.0
+    assert record["teachers"]["spent_usd_estimated"] == 0.0
     assert record["errors"] == ["teachers: unverified (--offline); run again with the endpoint reachable"]
 
 
