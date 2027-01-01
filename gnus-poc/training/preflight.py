@@ -98,7 +98,7 @@ def _teacher_status(project_root: Path, cfg: dict, errors: List[str], verify_end
         "cascade": bool(teacher_cfg.get("cascade", True)),
         "cache_only": bool(teacher_cfg.get("cache_only", False)),
         "budget_cap_usd": float(teacher_cfg.get("budget_cap_usd", DEFAULT_BUDGET_CAP_USD)),
-        "spent_usd": None,
+        "spent_usd_estimated": None,
         "budget_exhausted": None,
         "endpoint_check": "skipped (--offline)" if not verify_endpoint else "done",
         "models": {name: {"model_id": m.get("model_id", name), "listed": None} for name, m in models.items()},
@@ -107,14 +107,15 @@ def _teacher_status(project_root: Path, cfg: dict, errors: List[str], verify_end
     # The ledger and the cap rule have one home each. Offline (--offline) must
     # not need an API key: the key is only for the endpoint we are skipping.
     try:
-        status["spent_usd"] = read_budget_state(project_root)["cumulative_cost_usd"]
+        status["spent_usd_estimated"] = read_budget_state(project_root)["cumulative_cost_usd"]
     except TeacherConfigError as exc:
         errors.append(f"teachers: {exc}")
         return status
-    status["budget_exhausted"] = status["spent_usd"] >= status["budget_cap_usd"]
+    status["budget_exhausted"] = status["spent_usd_estimated"] >= status["budget_cap_usd"]
     if status["budget_exhausted"]:
         errors.append(
-            f"teachers: budget cap ${status['budget_cap_usd']:.2f} already spent (${status['spent_usd']:.4f})"
+            f"teachers: budget cap ${status['budget_cap_usd']:.2f} already spent "
+            f"(${status['spent_usd_estimated']:.4f} estimated)"
         )
     if not verify_endpoint:
         errors.append("teachers: unverified (--offline); run again with the endpoint reachable")
@@ -129,7 +130,7 @@ def _teacher_status(project_root: Path, cfg: dict, errors: List[str], verify_end
     status["cascade"] = client.cascade_enabled
     status["cache_only"] = client.cache_only
     status["budget_cap_usd"] = client.budget_cap
-    status["spent_usd"] = client.total_cost
+    status["spent_usd_estimated"] = client.total_cost
     status["budget_exhausted"] = client.budget_exhausted()
 
     report = client.describe_models(sorted(models))

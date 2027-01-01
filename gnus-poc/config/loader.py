@@ -11,8 +11,11 @@ Usage:
 from __future__ import annotations
 
 import copy
+import ipaddress
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -33,10 +36,19 @@ class ConfigValidationError(Exception):
 # Allowed values for endpoints.<name>.apiType
 _VALID_API_TYPES = frozenset({"openai", "anthropic"})
 _VALID_TRAINING_OBJECTIVES = frozenset({"response_distillation"})
+_MAX_BUDGET_CAP_USD = 10.0
 
 #: Top-level keys a run profile replaces instead of merging: the teacher roster
 #: and the benchmark table that must only reference roster members.
 _REPLACED_KEYS = frozenset({"models", "teacher_benchmark"})
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return whether *host* is an IP loopback address or the localhost name."""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
 
 
 def _merge_overlay(base: dict, overlay: dict) -> dict:
@@ -208,6 +220,20 @@ class ConfigLoader:
                 raise ConfigValidationError(prefix, "must be a dictionary")
             if "url" not in ep_data or not isinstance(ep_data["url"], str):
                 raise ConfigValidationError(f"{prefix}.url", "missing required field 'url' (string)")
+            try:
+                parsed_url = urlsplit(ep_data["url"])
+                hostname = parsed_url.hostname
+            except ValueError as exc:
+                raise ConfigValidationError(f"{prefix}.url", "must be a well-formed URL") from exc
+            if not (
+                (parsed_url.scheme == "https" and hostname)
+                or (parsed_url.scheme == "http" and hostname and is_loopback_host(hostname))
+            ):
+                raise ConfigValidationError(
+                    f"{prefix}.url",
+                    "must be https, or http only for a loopback host; "
+                    f"got scheme {parsed_url.scheme!r} host {hostname!r}",
+                )
             if "apiType" not in ep_data:
                 raise ConfigValidationError(f"{prefix}.apiType", "missing required field 'apiType'")
             if ep_data["apiType"] not in _VALID_API_TYPES:
@@ -257,6 +283,20 @@ class ConfigLoader:
         for flag in ("cascade", "cache_only"):
             if flag in teacher and not isinstance(teacher[flag], bool):
                 raise ConfigValidationError(f"teacher.{flag}", "must be a boolean")
+
+        if "budget_cap_usd" in teacher:
+            value = teacher["budget_cap_usd"]
+            valid = (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                and 0 < value <= _MAX_BUDGET_CAP_USD
+            )
+            if not valid:
+                raise ConfigValidationError(
+                    "teacher.budget_cap_usd",
+                    f"must be a finite number in (0, {_MAX_BUDGET_CAP_USD:g}], got {value!r}",
+                )
 
     def _validate_teacher_benchmark(self, cfg: Dict[str, Any]) -> None:
         benchmark = cfg.get("teacher_benchmark")

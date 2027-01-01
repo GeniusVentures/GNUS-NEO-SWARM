@@ -48,6 +48,8 @@ def read_budget_state(project_root: Path) -> dict:
     The only reader of ``artifacts/.budget_state.json``. A missing file is a
     fresh ledger; a corrupt one is an error, never a reset to zero — silently
     forgetting recorded spend would re-open the cap this ledger exists to hold.
+    The cumulative value is a flat-formula estimate; its key is persisted in
+    the version-1 schema for compatibility with existing ledgers.
 
     Returns:
         ``{"cumulative_cost_usd": float, "version": int}``.
@@ -235,15 +237,13 @@ class TeacherClient:
         """Resolve the API key for an endpoint.
 
         Priority:
-        1. ``LITELLM_API_KEY`` env var (for LiteLLM proxy endpoints)
-        2. ``{ENDPOINT_NAME_UPPER}_API_KEY`` env var
-        3. ``{API_TYPE_UPPER}_API_KEY`` env var (e.g. ``ANTHROPIC_API_KEY``)
+        1. ``{ENDPOINT_NAME_UPPER}_API_KEY`` env var
+        2. ``{API_TYPE_UPPER}_API_KEY`` env var (e.g. ``ANTHROPIC_API_KEY``)
 
         Raises:
             TeacherConfigError: If no API key is found.
         """
         candidates = [
-            "LITELLM_API_KEY",
             f"{endpoint_name.upper()}_API_KEY",
             f"{api_type.upper()}_API_KEY",
         ]
@@ -328,8 +328,8 @@ class TeacherClient:
             "model": model_name,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
-            "cost_usd": round(cost, 6),
-            "cumulative_cost_usd": round(self._total_cost, 6),
+            "cost_usd_estimated": round(cost, 6),
+            "cumulative_cost_usd_estimated": round(self._total_cost, 6),
             "call_number": self._call_count,
         }
         with self._cost_log_path.open("a") as f:
@@ -361,7 +361,7 @@ class TeacherClient:
         self._total_cost = state["cumulative_cost_usd"]
         self._budget_version = state["version"]
         if self._budget_state_path.exists():
-            print(f"Budget state loaded: ${self._total_cost:.4f} of ${self._budget_cap:.2f}")
+            print(f"Budget state loaded: ${self._total_cost:.4f} (estimated) of ${self._budget_cap:.2f}")
 
     def _save_budget_state(self):
         """Persist current cumulative spend to ``artifacts/.budget_state.json``.
@@ -428,7 +428,9 @@ class TeacherClient:
         (see ``_load_budget_state``), so the cap applies across runs.
         """
         if self.budget_exhausted():
-            raise BudgetExceededError(f"Budget cap exceeded: ${self._total_cost:.4f} >= ${self._budget_cap:.2f}")
+            raise BudgetExceededError(
+                f"Budget cap exceeded: ${self._total_cost:.4f} (estimated) >= ${self._budget_cap:.2f}"
+            )
 
     def budget_exhausted(self) -> bool:
         """``True`` once recorded cumulative spend has reached the cap.

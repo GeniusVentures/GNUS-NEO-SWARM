@@ -9,7 +9,6 @@ Provides reusable fixtures for:
 - A network guard: unit tests may only talk to loopback (see ``no_external_network``)
 """
 
-import ipaddress
 import sys
 from pathlib import Path
 
@@ -39,15 +38,13 @@ def no_external_network(request):
         yield
         return
     import socket
+    from config.loader import is_loopback_host
 
     real_connect = socket.socket.connect
 
     def guarded_connect(self, address):
         host = address[0] if isinstance(address, tuple) else address
-        try:
-            loopback = ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            loopback = host == "localhost"
+        loopback = is_loopback_host(host)
         if not loopback:
             raise ExternalNetworkAccess(
                 f"unit test attempted a connection to {host!r}; unit tests may only use loopback "

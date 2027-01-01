@@ -292,7 +292,7 @@ class TestTeacherClientGenerate:
         assert log_file.exists()
         records = [json.loads(line) for line in log_file.read_text().strip().split("\n")]
         assert len(records) == 1
-        assert "cost_usd" in records[0]
+        assert "cost_usd_estimated" in records[0]
 
     def test_logs_error_on_failure(self, client, mock_backend_cls, tmp_path):
         """Errors are logged to the JSONL error log."""

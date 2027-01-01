@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from config.loader import ConfigLoader, ConfigValidationError
+from config.loader import ConfigLoader, ConfigValidationError, is_loopback_host
 from training.backends import (
     TrainingBackend,
     register_training_backend,
@@ -142,6 +142,81 @@ def test_teacher_run_switches_must_be_booleans(root, teacher):
     cfg["teacher"].update(teacher)
     with pytest.raises(ConfigValidationError, match=f"teacher.{next(iter(teacher))}: must be a boolean"):
         loader._validate(cfg)
+
+
+@pytest.mark.parametrize(
+    "host,expected",
+    [
+        ("127.0.0.1", True),
+        ("127.5.4.3", True),
+        ("::1", True),
+        ("localhost", True),
+        ("192.168.1.10", False),
+        ("example.com", False),
+        ("localhost.example.com", False),
+        ("", False),
+    ],
+)
+def test_is_loopback_host_classifies_addresses_and_localhost(host, expected):
+    assert is_loopback_host(host) is expected
+
+
+@pytest.mark.parametrize(
+    ("url", "accepted"),
+    [
+        ("http://127.0.0.1:4000", True),
+        ("http://localhost:4000", True),
+        ("http://[::1]:4000", True),
+        ("https://api.example.com/v1", True),
+        ("http://teach.example.com/v1", False),
+        ("http://192.168.1.10:4000", False),
+        ("ftp://127.0.0.1/x", False),
+        ("https://", False),
+        ("teach.example.com", False),
+        ("http://[::1", False),
+    ],
+)
+def test_endpoint_url_must_be_https_or_loopback_http(root, url, accepted):
+    loader = ConfigLoader(root)
+    cfg = loader.get_effective_config("qa_technical")
+    cfg["endpoints"]["litellm"]["url"] = url
+    if accepted:
+        loader._validate(cfg)
+        return
+    with pytest.raises(ConfigValidationError, match=r"endpoints\.litellm\.url:"):
+        loader._validate(cfg)
+
+
+def test_config_loader_rejects_remote_http_in_default_endpoints(root):
+    path = root / "config" / "pipeline.yaml"
+    config = yaml.safe_load(path.read_text())
+    config["endpoints"]["litellm"]["url"] = "http://teach.example.com/v1"
+    _write(path, config)
+
+    with pytest.raises(ConfigValidationError, match=r"endpoints\.litellm\.url:"):
+        ConfigLoader(root)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [float("inf"), float("-inf"), float("nan"), 0, -1, 10.01, "5", True, None],
+)
+def test_budget_cap_must_be_a_finite_number_above_zero_and_at_most_ten(root, value):
+    loader = ConfigLoader(root)
+    cfg = loader.get_effective_config("qa_technical")
+    cfg["teacher"]["budget_cap_usd"] = value
+
+    with pytest.raises(ConfigValidationError) as exc_info:
+        loader._validate(cfg)
+    assert "teacher.budget_cap_usd: must be a finite number in (0, 10]" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("value", [0.001, 5, 10])
+def test_budget_cap_accepts_finite_values_in_range(root, value):
+    loader = ConfigLoader(root)
+    cfg = loader.get_effective_config("qa_technical")
+    cfg["teacher"]["budget_cap_usd"] = value
+    loader._validate(cfg)
 
 
 # -- the committed D1 profile ---------------------------------------------------
@@ -372,7 +447,7 @@ def test_preflight_is_ready_when_every_check_passes(root, tmp_path, ready_backen
     )
     record = run_preflight(root, "qa_technical", _d1_like(root, tmp_path), fetch_profile=_small_student)
     assert record["teachers"]["models"]["glm-5.4"]["provider_model"] == "zai/glm-5.4"
-    assert record["teachers"]["spent_usd"] == 0.0
+    assert record["teachers"]["spent_usd_estimated"] == 0.0
     assert record["teachers"]["cascade"] is False and record["teachers"]["budget_exhausted"] is False
     assert record["errors"] == [] and record["ready"] is True
 
@@ -383,9 +458,9 @@ def test_preflight_fails_when_the_shared_budget_is_already_spent(root, tmp_path,
     record = run_preflight(
         root, "qa_technical", _d1_like(root, tmp_path), verify_endpoint=False, fetch_profile=_small_student
     )
-    assert record["teachers"]["spent_usd"] == 5.0
+    assert record["teachers"]["spent_usd_estimated"] == 5.0
     assert record["teachers"]["budget_exhausted"] is True
-    assert any("already spent" in e for e in record["errors"])
+    assert any("already spent" in e and "estimated" in e for e in record["errors"])
 
 
 def test_preflight_fails_closed_on_a_corrupt_ledger(root, tmp_path, ready_backend):
@@ -395,7 +470,7 @@ def test_preflight_fails_closed_on_a_corrupt_ledger(root, tmp_path, ready_backen
     record = run_preflight(
         root, "qa_technical", _d1_like(root, tmp_path), verify_endpoint=False, fetch_profile=_small_student
     )
-    assert record["teachers"]["spent_usd"] is None
+    assert record["teachers"]["spent_usd_estimated"] is None
     assert any("ledger" in e and "unreadable" in e for e in record["errors"])
     assert record["ready"] is False
 
@@ -406,7 +481,7 @@ def test_preflight_offline_does_not_need_an_api_key(root, tmp_path, ready_backen
     record = run_preflight(
         root, "qa_technical", _d1_like(root, tmp_path), verify_endpoint=False, fetch_profile=_small_student
     )
-    assert record["teachers"]["spent_usd"] == 0.0
+    assert record["teachers"]["spent_usd_estimated"] == 0.0
     assert record["errors"] == ["teachers: unverified (--offline); run again with the endpoint reachable"]
 
 
