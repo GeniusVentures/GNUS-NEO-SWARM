@@ -49,7 +49,7 @@ class TestTrainingConfig:
         (tmp_path / "config" / "pipeline.yaml").write_text(
             yaml.dump(
                 {
-                    "endpoints": {"e": {"url": "http://x", "apiType": "openai"}},
+                    "endpoints": {"e": {"url": "http://127.0.0.1:4000", "apiType": "openai"}},
                     "models": {"m": {"endpoint": "e"}},
                     "teacher": {"level1": "m"},
                     "teacher_benchmark": {},

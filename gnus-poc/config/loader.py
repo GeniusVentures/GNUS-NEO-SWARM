@@ -258,6 +258,20 @@ class ConfigLoader:
             if flag in teacher and not isinstance(teacher[flag], bool):
                 raise ConfigValidationError(f"teacher.{flag}", "must be a boolean")
 
+        if "budget_cap_usd" in teacher:
+            value = teacher["budget_cap_usd"]
+            valid = (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                and 0 < value <= _MAX_BUDGET_CAP_USD
+            )
+            if not valid:
+                raise ConfigValidationError(
+                    "teacher.budget_cap_usd",
+                    f"must be a finite number in (0, {_MAX_BUDGET_CAP_USD:g}], got {value!r}",
+                )
+
     def _validate_teacher_benchmark(self, cfg: Dict[str, Any]) -> None:
         benchmark = cfg.get("teacher_benchmark")
         if not isinstance(benchmark, dict):
